@@ -14,7 +14,7 @@
       {"key":"X-Robots-Tag","value":"noindex, nofollow"},
       {"key":"Referrer-Policy","value":"no-referrer"},
       {"key":"X-Content-Type-Options","value":"nosniff"},
-      {"key":"Content-Security-Policy","value":"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob: https://*.dropboxusercontent.com https://*.dropbox.com; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; object-src 'none'"}
+      {"key":"Content-Security-Policy","value":"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src https://ruth.olas.cc/hope-titles https://ruth.danvallentyne.com/hope-titles; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob: https://*.dropboxusercontent.com https://*.dropbox.com; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; object-src 'none'"}
     ]}]
   }
 }

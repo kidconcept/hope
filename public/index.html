@@ -49,8 +49,23 @@
 <section id="scripts" hidden>
   <div class="galleryTop">
     <div><div class="kicker">Hope for Corals</div><h1>Scripts</h1></div>
-    <select id="versions" aria-label="Documentary script version" hidden></select>
+    <div class="versionTools">
+      <select id="versions" aria-label="Documentary script version" hidden></select>
+      <button id="rename" hidden>Rename</button>
+    </div>
   </div>
+  <dialog id="nameDialog" aria-labelledby="nameLabel">
+    <form id="editName">
+      <label for="scriptName" id="nameLabel">Rename script</label>
+      <input id="scriptName" required maxlength="120" autocomplete="off" autofocus>
+      <div id="nameMessage" role="status"></div>
+      <a id="ruthLogin" class="read" target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a>
+      <div class="nameActions">
+        <button id="cancelName" type="button">Cancel</button>
+        <button id="saveName" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
   <div id="emptyScripts" hidden>
     <h2>No script versions yet</h2>
     <p>Each version will weave together excerpts from the interviews. Every excerpt will link back to the original transcript.</p>

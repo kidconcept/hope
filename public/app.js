@@ -8,7 +8,11 @@ const media = byId('media'), sound = byId('sound');
 const b64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const norm = str => str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
-const duration = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+const duration = seconds => {
+  const two = n=>String(Math.floor(n)%60).padStart(2,'0');
+  const minutes = seconds>=3600 ? Math.floor(seconds/3600)+':'+two(seconds/60) : Math.floor(seconds/60);
+  return minutes+':'+two(seconds);
+};
 let active, display, token, currentPreview, objectUrl;
 // Only sessionStorage holds Dropbox credentials. The device keeps one library.
 const shell = 'serviceWorker' in navigator
@@ -17,6 +21,7 @@ const shell = 'serviceWorker' in navigator
 const stores = ['metadata','scripts','audio'];
 let db, signedOut = false, library, audioError = false, saved = new Set();
 const scripts = new Map(), pendingAudio = new Map();
+let titles = {};
 let queue = [], filling = false, downloading = false;
 
 async function openLibrary() {
@@ -29,6 +34,7 @@ async function openLibrary() {
     });
     library = await read('metadata','library');
     if (library) {
+      titles = await read('metadata','titles') || {};
       saved = new Set(await read('audio'));
       downloading = !!(await read('metadata','started'));
       for (const id of await read('scripts')) scripts.set(id,await read('scripts',id));
@@ -59,6 +65,7 @@ async function write(store,key,value) {
 async function clearLibrary() {
   saved.clear();
   scripts.clear();
+  titles = {};
   library = null;
   downloading = false;
   if (!db) return;
@@ -78,6 +85,7 @@ async function signOut(notify=true) {
   signedOut = true;
   token = null;
   clearPlayer();
+  byId('nameDialog').close();
   byId('workspace').hidden = true;
   byId('gate').hidden = false;
   session.removeItem('hope-session');
@@ -283,18 +291,105 @@ const preview = clip => display.previews[clip];
 const interviewPath = (clip,word) => '/interviews/'+clip.split('_')[1]+(word==null?'':'#word-'+word);
 const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 
+// Only version IDs and titles cross origins. Each site keeps its own credentials.
+const ruthOrigin = location.hostname==='hope.danvallentyne.com'
+  ? 'https://ruth.danvallentyne.com' : 'https://ruth.olas.cc';
+const versionLabel = id => 'Version '+Number(id.slice(7));
+const scriptName = id => titles[id] || scripts.get(id)?.title || versionLabel(id);
+const optionLabel = id => scriptName(id)===versionLabel(id) ? versionLabel(id) : versionLabel(id)+' · '+scriptName(id);
+function requestTitles(id,title) {
+  return new Promise(resolve=>{
+    const frame=document.createElement('iframe');
+    const pipe=new MessageChannel();
+    const finish=response=>{
+      clearTimeout(timer);
+      pipe.port1.close();
+      frame.remove();
+      resolve(response);
+    };
+    const timer=setTimeout(()=>finish({error:'unavailable'}),12000);
+    pipe.port1.onmessage=e=>finish(e.data);
+    frame.hidden=true;
+    frame.src=ruthOrigin+'/hope-titles';
+    frame.onload=()=>frame.contentWindow.postMessage({type:'hope-titles',id,title},ruthOrigin,[pipe.port2]);
+    document.body.append(frame);
+  });
+}
+function applyTitles(names) {
+  titles=names;
+  write('metadata','titles',titles);
+  const versions=byId('versions');
+  for (const option of versions.options) option.textContent=optionLabel(option.value);
+  const heading=byId('documentary').querySelector('h2');
+  if (heading) heading.textContent=scriptName(versions.value);
+}
+function setupRename(versions) {
+  const dialog=byId('nameDialog'), field=byId('scriptName'), save=byId('saveName');
+  const message=byId('nameMessage'), link=byId('ruthLogin');
+  let id, revision=0;
+  link.href=ruthOrigin+'/';
+  async function refreshNames() {
+    if (!navigator.onLine || !versions.length || signedOut) return;
+    const request=++revision;
+    const result=await requestTitles();
+    if (request===revision && !signedOut && result.titles) applyTitles(result.titles);
+  }
+  byId('rename').onclick=()=>{
+    id=versions.value;
+    byId('nameLabel').textContent='Rename '+versionLabel(id);
+    field.value=scriptName(id);
+    field.disabled=save.disabled=false;
+    link.hidden=true;
+    message.textContent='';
+    dialog.showModal();
+    field.select();
+  };
+  field.oninput=()=>{save.disabled=!field.value.trim();};
+  byId('cancelName').onclick=()=>dialog.close();
+  byId('editName').onsubmit=async e=>{
+    e.preventDefault();
+    const name=field.value.trim();
+    if (!name || save.disabled) return;
+    if (name===scriptName(id)) return dialog.close();
+    if (!navigator.onLine) {
+      message.textContent='Reconnect to save this name in Ruth.';
+      return;
+    }
+    ++revision;
+    field.disabled=save.disabled=byId('cancelName').disabled=true;
+    dialog.oncancel=event=>event.preventDefault();
+    message.textContent='Saving…';
+    link.hidden=true;
+    const result=await requestTitles(id,name);
+    field.disabled=save.disabled=byId('cancelName').disabled=false;
+    dialog.oncancel=null;
+    if (signedOut) return;
+    if (result.titles?.[id]===name) {
+      applyTitles(result.titles);
+      dialog.close();
+    } else {
+      link.hidden=result.error!=='signin';
+      message.textContent=link.hidden ? 'Could not save in Ruth. Try again.' :
+        'Sign in to Ruth, then return here and tap Save.';
+    }
+  };
+  return refreshNames;
+}
+
 // Each private script_NN.json contains a title and an ordered sequence of
 // {clip, startWord, endWord} ranges. A clip may appear as often as needed.
 function showVersion(id) {
   const status = byId('scriptStatus'), output = byId('documentary');
+  byId('rename').hidden=true;
   output.replaceChildren();
   try {
     const version = scripts.get(id);
     if (!version) throw new Error('Version unavailable');
-    const {result,passages,total} = renderDocumentary(version,display.transcripts);
+    const {result,passages,total} = renderDocumentary({...version,title:scriptName(id)},display.transcripts);
     output.append(result);
     storedVersion = !!db && !audioError;
     player = scriptPlayer(passages,total);
+    byId('rename').hidden=false;
     updateSaved();
     status.textContent = '';
   } catch {
@@ -306,7 +401,8 @@ function build(files) {
   const versions = byId('versions');
   const ids = [...files].filter(name=>/^script_\d+\.json$/.test(name))
     .map(name=>name.slice(0,-5)).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
-  for (const id of ids) versions.add(new Option('Version '+Number(id.slice(7)),id));
+  for (const id of ids) versions.add(new Option(optionLabel(id),id));
+  const refreshNames=setupRename(versions);
   versions.hidden = !ids.length;
   byId('emptyScripts').hidden = !!ids.length;
   versions.onchange = () => {
@@ -341,6 +437,8 @@ function build(files) {
     byId('filterState').textContent = !q ? '' : n ? n+' of '+items.length+' interviews' : 'No matching interviews.';
   };
   function route() {
+    const entering=byId('scripts').hidden;
+    byId('nameDialog').close();
     clearPlayer();
     // Keep old /script and /interviews bookmarks with #interview_NN[:word].
     const [hash,legacyWord] = location.hash.slice(1).split(':');
@@ -369,6 +467,7 @@ function build(files) {
     if (scripts && ids.length) {
       versions.value = ids.includes(chosen) ? chosen : ids[0];
       showVersion(versions.value);
+      if (entering) refreshNames();
     }
   }
   document.addEventListener('click',e=>{
@@ -396,10 +495,11 @@ function build(files) {
         const id = file.slice(0,-5);
         if (!ids.includes(id) && scripts.has(id)) {
           ids.unshift(id);
-          versions.add(new Option('Version '+Number(id.slice(7)),id),0);
+          versions.add(new Option(optionLabel(id),id),0);
         }
       }
       if (ids.length && !player && !byId('scripts').hidden) route();
+      if (!byId('scripts').hidden) refreshNames();
       versions.hidden = !ids.length;
       byId('emptyScripts').hidden = !!ids.length;
       updateSaved();

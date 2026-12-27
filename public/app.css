@@ -18,7 +18,17 @@ a:focus-visible,input:focus-visible{outline:2px solid #e57856;outline-offset:3px
 #gallery,#scripts{margin:var(--bar) auto 0;max-width:1470px;padding:clamp(28px,4vw,52px) var(--gutter) 60px}
 #scripts{max-width:calc(var(--reading) + 2 * var(--gutter))}
 #scripts .galleryTop{border-bottom:1px solid var(--border);padding-bottom:24px}
-#versions{font:inherit;color:var(--ink);background:#fff;border:1px solid #c2d1cb;border-radius:10px;padding:10px;min-height:44px}
+.versionTools,.nameActions{display:flex;align-items:center;gap:12px;min-width:0}
+.versionTools{width:min(100%,445px)}
+#versions,#scriptName{font:inherit;color:var(--ink);background:#fff;border:1px solid #c2d1cb;border-radius:10px;padding:10px;min-height:44px;min-width:0;width:100%;text-overflow:ellipsis}
+#rename{flex:none}
+#rename,.nameActions button{font-size:15px;font-weight:650;color:var(--teal)}
+#nameDialog{color:var(--ink);background:var(--paper);border:0;padding:23px;border-radius:14px;width:min(91%,395px)}
+#nameDialog::backdrop{background:#071f2270}
+#nameLabel{font:26px Georgia,serif;display:block;margin-bottom:14px}
+#nameMessage:not(:empty){margin-top:10px;font-size:14px}
+.nameActions{margin-top:18px;justify-content:flex-end;gap:20px}
+#saveName{background:var(--teal);color:white;border-radius:9px;padding:0 22px}
 #emptyScripts p,#scriptStatus{font:16px/1.6 system-ui,sans-serif;color:#526964}
 #documentary section{margin:28px 0}
 #documentary .read{flex-wrap:wrap;justify-content:space-between;width:100%;padding:8px 0}
