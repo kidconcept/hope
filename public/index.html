@@ -58,48 +58,35 @@
   <div id="documentary"></div>
 </section>
 <template id="card">
-  <section class="clip">
-    <button class="photo"><img alt="" loading="lazy"><span class="kind"><svg><use/></svg><span></span></span><span class="duration"></span></button>
-    <div class="clipInfo"><div class="seq"></div><h2></h2><div class="note"></div><a class="read">Read transcript <svg><use href="#arrow"/></svg></a></div>
-  </section>
+  <a class="clip">
+    <div class="photo"><img alt="" loading="lazy"><span class="kind"><svg aria-hidden="true"><use/></svg><span></span></span><span class="duration"></span></div>
+    <div class="clipInfo"><div class="seq"></div><h2></h2><div class="note"></div></div>
+  </a>
 </template>
-<dialog id="player">
-  <div class="playerHead"><div><div class="seq" id="clipNumber"></div><h2 id="clipName"></h2></div><button id="close" aria-label="Close preview"><svg><use href="#x"/></svg></button></div>
-  <div class="screen"><img id="still" alt="" hidden><video controls playsinline preload="metadata" id="media"></video><audio controls id="sound" preload="metadata" hidden></audio><div id="caption" hidden></div><div id="message" role="status"></div></div>
-  <div id="meta"></div>
-  <div class="playerFoot"><span id="source"></span><a class="read" id="jump">Read transcript <svg><use href="#arrow"/></svg></a></div>
-</dialog>
-<section id="reader" hidden>
-<div id="shade" hidden></div>
-<aside id="index" aria-label="Interview index">
-  <div class="indexTitle">Interviews <span id="count"></span>
-    <button id="shut" aria-label="Close interview index"><svg aria-hidden="true"><use href="#x"/></svg></button>
+<main id="interview" hidden>
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/interviews" id="allInterviews">All interviews</a>
+    <svg aria-hidden="true"><use href="#arrow"/></svg>
+    <span id="number" aria-current="page"></span>
+  </nav>
+  <h1 id="names" tabindex="-1"></h1>
+  <div class="screen">
+    <img id="still" alt="" hidden>
+    <video controls playsinline preload="metadata" id="media"></video>
+    <audio controls id="sound" preload="metadata" hidden></audio>
+    <div id="caption" hidden></div>
+    <div id="message" role="status"></div>
   </div>
-  <nav id="list" aria-label="Interviews"></nav>
-</aside>
-<main>
+  <div id="meta"></div>
   <article>
-    <div class="readerTools"><div class="kicker" id="number"></div><button id="listen">Play</button><button id="browse" aria-controls="index" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h13M8 12h13M8 19h13M3 5h.3M3 12h.3M3 19h.3"/></svg>Interviews
-  </button>
-</div>
-    <h1 tabindex="-1" id="names"></h1>
-    <div id="lines"></div>
-    
+    <h2>Transcript</h2>
+    <div id="lines" tabindex="0" aria-label="Transcript. Use left and right arrows to inspect individual words."></div>
   </article>
-  <footer>
-    <div class="details" id="details" hidden>
-      <div aria-live="polite" aria-atomic="true"><strong id="quoted"></strong><span id="time"></span><div id="file"></div></div>
-      <button id="clear" aria-label="Close word details"><svg aria-hidden="true"><use href="#x"/></svg></button>
-    </div>
-    <div class="paging">
-      <button id="prev"><svg class="back" aria-hidden="true"><use href="#arrow"/></svg>Previous</button>
-      <span id="position"></span>
-      <button id="next">Next<svg aria-hidden="true"><use href="#arrow"/></svg></button>
-    </div>
-  </footer>
+  <div class="details" id="details" hidden>
+    <div aria-live="polite" aria-atomic="true"><strong id="quoted"></strong><span id="time"></span><div id="file"></div></div>
+    <button id="clear" aria-label="Close word details"><svg aria-hidden="true"><use href="#x"/></svg></button>
+  </div>
 </main>
-</section>
 </div>
 </body>
 </html>
