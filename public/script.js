@@ -27,14 +27,18 @@ function renderPassage({clip,startWord:first,endWord}, transcripts, interactive)
       fragment.append(h);
       para = null;
     }
-    if (!para || cue.newpara) {
-      para = document.createElement('p');
-      para.dataset.startWord = Math.max(first, offset);
-      fragment.append(para);
-      inPara = 0;
-    }
-    para.dataset.endWord = Math.min(endWord, words.length);
+    if (cue.newpara) para = null;
     for (let j = Math.max(first, offset); j <= Math.min(last, words.length-1); j++) {
+      // A clause or pause can fall inside a transcript cue. Keep the original word indices.
+      const previous = words[j-1];
+      if (!para || (inPara >= 16 && (/[.!?…,;:—–][”")]*$/.test(previous.text) ||
+          Math.round((words[j].start - previous.end) * 1000) >= 300))) {
+        para = document.createElement('p');
+        para.dataset.startWord = j;
+        fragment.append(para);
+        inPara = 0;
+      }
+      para.dataset.endWord = j+1;
       if (inPara++) para.append(' ');
       if (interactive) {
         const span = document.createElement('span');
@@ -45,7 +49,6 @@ function renderPassage({clip,startWord:first,endWord}, transcripts, interactive)
         para.append(words[j].text);
       }
     }
-    if (inPara >= 65 || (inPara >= 32 && /[.!?…][”")]*$/.test(cue.text))) para = null;
   }
   if (!Number.isInteger(first) || !Number.isInteger(endWord) || first < 0 || first > last || last >= words.length) throw new Error('Invalid word range for '+clip);
   for (const p of fragment.querySelectorAll('p')) {
