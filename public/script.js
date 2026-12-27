@@ -1,6 +1,79 @@
 'use strict';
 
+const clock = seconds => {
+  const t = Math.round(seconds * 100);
+  const two = n => String(n).padStart(2, '0');
+  return two(Math.floor(t/6000)) + ':' + two(Math.floor(t/100)%60) + '.' + two(t%100);
+};
+
 // Word positions are local to each source. Ranges include startWord and exclude endWord.
+function renderPassage({clip,startWord:first,endWord}, transcripts, interactive) {
+  const last = endWord - 1;
+  // Keep every spoken word, including repetitions and zero-duration timestamps.
+  const words = [];
+  const fragment = document.createDocumentFragment();
+  let speaker = null, para, inPara = 0;
+  for (const [ci,cue] of transcripts[clip].entries()) {
+    const offset = words.length;
+    for (const [wi,t] of cue.timestamps.entries()) {
+      words.push({text:t[0],start:t[1],end:t[2],cue:ci,withinCue:wi});
+    }
+    if (words.length <= first || offset > last) continue;
+    if (speaker !== cue.speaker) {
+      speaker = cue.speaker;
+      const h = document.createElement('div');
+      h.className = 'speaker s'+speaker.replace('Speaker','');
+      h.textContent = speaker.replace('Speaker','Speaker ');
+      fragment.append(h);
+      para = null;
+    }
+    if (!para || cue.newpara) {
+      para = document.createElement('p');
+      fragment.append(para);
+      inPara = 0;
+    }
+    for (let j = Math.max(first, offset); j <= Math.min(last, words.length-1); j++) {
+      if (inPara++) para.append(' ');
+      if (interactive) {
+        const span = document.createElement('span');
+        span.dataset.word = j;
+        span.textContent = words[j].text;
+        para.append(span);
+      } else {
+        para.append(words[j].text);
+      }
+    }
+    if (inPara >= 65 || (inPara >= 32 && /[.!?…][”")]*$/.test(cue.text))) para = null;
+  }
+  if (!Number.isInteger(first) || !Number.isInteger(endWord) || first < 0 || first > last || last >= words.length) throw new Error('Invalid word range for '+clip);
+  return {fragment,words};
+}
+
+function renderDocumentary(version,transcripts) {
+  if (!Array.isArray(version.sequence) || !version.sequence.length) throw new Error('Missing sequence');
+  const result = document.createDocumentFragment();
+  if (version.title) {
+    const heading = document.createElement('h2');
+    heading.textContent = version.title;
+    result.append(heading);
+  }
+  for (const part of version.sequence) {
+    const {clip,startWord,endWord} = part;
+    const {fragment,words} = renderPassage(part,transcripts,false);
+    const section = document.createElement('section');
+    const source = document.createElement('a');
+    source.className = 'read';
+    source.href = interviewPath(clip)+':'+startWord;
+    source.textContent = number(clip)+' · '+clipName(clip);
+    const timing = document.createElement('span');
+    timing.textContent = clock(words[startWord].start)+' – '+clock(words[endWord-1].end);
+    source.append(timing);
+    section.append(source,fragment);
+    result.append(section);
+  }
+  return result;
+}
+
 function renderScript(script, transcripts, onSelect) {
   const el = id => document.getElementById(id);
   const article = document.querySelector('article');
@@ -11,11 +84,6 @@ function renderScript(script, transcripts, onSelect) {
   const buttons = [];
   const nameFor = clip => script.sources[clip].names.join(', ');
   const numberFor = clip => clip.replace('interview_', '');
-  const clock = seconds => {
-    const t = Math.round(seconds * 100);
-    const two = n => String(n).padStart(2, '0');
-    return two(Math.floor(t/6000)) + ':' + two(Math.floor(t/100)%60) + '.' + two(t%100);
-  };
 
   function menu(open) {
     const expanded = open && small.matches;
@@ -50,13 +118,13 @@ function renderScript(script, transcripts, onSelect) {
     node.scrollIntoView({block:'nearest'});
   }
 
-  function show(i, focus = true) {
+  function show(i, focus = true, word) {
     if (i < 0 || i >= parts.length) return;
     clearWord();
     menu(false);
     if (current !== undefined) buttons[current].removeAttribute('aria-current');
     current = i;
-    onSelect(parts[i].clip);
+    onSelect(parts[i].clip,word);
     const {clip,startWord,endWord} = parts[i];
     const source = script.sources[clip];
     first = startWord;
@@ -68,43 +136,13 @@ function renderScript(script, transcripts, onSelect) {
     el('position').textContent = (i+1)+' of '+parts.length;
     el('prev').disabled = i === 0;
     el('next').disabled = i === parts.length-1;
-    // Keep every spoken word, including repetitions and zero-duration timestamps.
-    words = [];
-    const fragment = document.createDocumentFragment();
-    let speaker = null, para, inPara = 0;
-    for (const [ci,cue] of transcripts[clip].entries()) {
-      const offset = words.length;
-      for (const [wi,t] of cue.timestamps.entries()) {
-        words.push({text:t[0],start:t[1],end:t[2],cue:ci,withinCue:wi});
-      }
-      if (words.length <= first || offset > last) continue;
-      if (speaker !== cue.speaker) {
-        speaker = cue.speaker;
-        const h = document.createElement('div');
-        h.className = 'speaker s'+speaker.replace('Speaker','');
-        h.textContent = speaker.replace('Speaker','Speaker ');
-        fragment.append(h);
-        para = null;
-      }
-      if (!para || cue.newpara) {
-        para = document.createElement('p');
-        fragment.append(para);
-        inPara = 0;
-      }
-      for (let j = Math.max(first, offset); j <= Math.min(last, words.length-1); j++) {
-        const span = document.createElement('span');
-        span.dataset.word = j;
-        span.textContent = words[j].text;
-        if (inPara++) para.append(' ');
-        para.append(span);
-      }
-      if (inPara >= 65 || (inPara >= 32 && /[.!?…][”")]*$/.test(cue.text))) para = null;
-    }
-    if (first < 0 || first > last || last >= words.length) throw new Error('Invalid word range for '+clip);
-    lines.replaceChildren(fragment);
+    const passage = renderPassage(parts[i],transcripts,true);
+    words = passage.words;
+    lines.replaceChildren(passage.fragment);
     lines.dataset.clip = clip;
     lines.dataset.source = source.transcript;
     article.scrollTop = 0;
+    if (word!=null) inspect(lines.querySelector('[data-word="'+word+'"]'));
     if (focus) el('names').focus({preventScroll:true});
   }
 

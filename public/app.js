@@ -8,10 +8,9 @@ const connect = byId('connect');
 const media = byId('media'), sound = byId('sound');
 const b64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
-const readPath = () => /^\/script\/?$/.test(location.pathname);
 const norm = str => str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const duration = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
-let active, selected, display, token, currentPreview, objectUrl;
+let active, display, token, currentPreview, objectUrl;
 function signOut() {
   session.removeItem('hope-session');
   session.removeItem('hope-login');
@@ -46,13 +45,13 @@ async function login() {
     if (!response.ok) return promptLogin('Dropbox could not complete sign-in. Please try again.');
     const data = await response.json();
     session.setItem('hope-session',JSON.stringify({token:data.access_token, until:Date.now()+1000*data.expires_in}));
-    if (/^\/(?:gallery|script)?\/?(?:#interview_\d+)?$/.test(req.back)) history.replaceState(null,'',req.back);
+    if (/^\/(?:(?:gallery|interviews|scripts?)\/?)?(?:#(?:interview_\d+(?::\d+)?|script_\d+))?$/.test(req.back)) history.replaceState(null,'',req.back);
   }
   const auth = JSON.parse(session.getItem('hope-session') || 'null');
   if (!auth || !auth.token || !(auth.until>Date.now())) return promptLogin('Private access for the production team.');
   token = auth.token;
   setTimeout(signOut, Math.min(2147483647,auth.until-Date.now()));
-  const [res, videos] = await Promise.all([download('/clips.json'), availableVideos().catch(()=>null)]);
+  const [res, files] = await Promise.all([download('/clips.json'), availableFiles().catch(()=>null)]);
   if (res.status===401) return signOut();
   if (res.status===409) {
     session.removeItem('hope-session');
@@ -61,14 +60,14 @@ async function login() {
   if (!res.ok) throw new Error('Collection unavailable');
   display = await res.json();
   if (!display?.script?.sequence?.length) throw new Error('Invalid collection');
-  if (videos) {
-    for (const [clip,p] of Object.entries(display.previews)) p.video = videos.has(clip+'.mp4');
+  if (files) {
+    for (const [clip,p] of Object.entries(display.previews)) p.video = files.has(clip+'.mp4');
   }
-  build();
+  build(files);
 }
 // Only finished uploads appear in the private app folder. Retain the existing
 // audio previews until each interview has its own MP4.
-async function availableVideos() {
+async function availableFiles() {
   const files = new Set();
   let cursor;
   do {
@@ -79,7 +78,7 @@ async function availableVideos() {
     if (!r.ok) return null;
     const page = await r.json();
     for (const file of page.entries) {
-      if (file['.tag']==='file' && file.size>0 && file.name.endsWith('.mp4')) files.add(file.name);
+      if (file['.tag']==='file' && file.size>0) files.add(file.name);
     }
     cursor = page.has_more && page.cursor;
   } while (cursor);
@@ -95,17 +94,45 @@ function clipName(clip) {
 }
 const number = clip => 'Interview '+clip.split('_')[1];
 const preview = clip => display.previews[clip];
-const scriptPath = clip => '/script#'+clip;
+const interviewPath = clip => '/interviews#'+clip;
 const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 
-function build() {
+// Each private script_NN.json contains a title and an ordered sequence of
+// {clip, startWord, endWord} ranges. A clip may appear as often as needed.
+async function showVersion(id) {
+  const status = byId('scriptStatus'), output = byId('documentary');
+  output.replaceChildren();
+  status.textContent = 'Opening script…';
+  try {
+    const res = await download('/'+id+'.json');
+    if (res.status===401) return signOut();
+    if (!res.ok) throw new Error();
+    const version = await res.json();
+    if (byId('versions').value!==id) return;
+    output.append(renderDocumentary(version,display.transcripts));
+    status.textContent = '';
+  } catch {
+    if (byId('versions').value===id) status.textContent = 'Could not open this script version. Try reloading the page.';
+  }
+}
+
+function build(files) {
   const {script,transcripts} = display;
-  const show = renderScript(script,transcripts,clip=>{
-    selected = clip;
-    byId('scriptLink').href = scriptPath(clip);
+  const versions = byId('versions');
+  const ids = [...(files || [])].filter(name=>/^script_\d+\.json$/.test(name))
+    .map(name=>name.slice(0,-5)).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
+  for (const id of ids) versions.add(new Option('Version '+Number(id.slice(7)),id));
+  versions.hidden = !ids.length;
+  byId('emptyScripts').hidden = !files || !!ids.length;
+  if (!files) byId('scriptStatus').textContent = 'Could not load script versions. Reload the page to try again.';
+  versions.onchange = () => {
+    history.pushState(null,'','/scripts#'+versions.value);
+    route();
+  };
+  const show = renderScript(script,transcripts,(clip,word)=>{
     byId('listen').textContent = preview(clip).video ? 'Watch' : 'Listen';
     byId('listen').onclick = () => playClip(clip);
-    if (readPath()) history.replaceState(null,'',scriptPath(clip));
+    history.replaceState(null,'',interviewPath(clip)+(word==null?'':':'+word));
   });
   const items = [];
   for (const {clip} of script.sequence) {
@@ -121,7 +148,7 @@ function build() {
     card.querySelector('.seq').textContent = number(clip);
     card.querySelector('h2').textContent = clipName(clip);
     card.querySelector('.note').textContent = p.note;
-    card.querySelector('.read').href = scriptPath(clip);
+    card.querySelector('.read').href = interviewPath(clip);
     const text = norm([number(clip),source.media,clipName(clip),p.note,...transcripts[clip].map(t=>t.text)].join(' '));
     items.push({card,text});
     byId('cards').append(card);
@@ -138,16 +165,25 @@ function build() {
   };
   function route() {
     if (player.open) player.close();
-    const reading = readPath();
-    const chosen = location.hash.slice(1);
-    const pos = script.sequence.findIndex(p=>p.clip===(chosen||selected));
-    byId('gallery').hidden=reading;
+    if (byId('index').classList.contains('open')) byId('shut').click();
+    const [chosen,word] = location.hash.slice(1).split(':');
+    const pos = script.sequence.findIndex(p=>p.clip===chosen);
+    // Existing /script#interview_NN bookmarks still open the individual transcript.
+    const reading = pos>=0;
+    const scripts = !reading && /^\/scripts?\/?$/.test(location.pathname);
+    byId('gallery').hidden=reading || scripts;
     byId('reader').hidden=!reading;
+    byId('scripts').hidden=!scripts;
     byId('galleryLink').removeAttribute('aria-current');
     byId('scriptLink').removeAttribute('aria-current');
-    byId(reading?'scriptLink':'galleryLink').setAttribute('aria-current','page');
-    document.title = (reading?'Script':'Gallery')+' · '+script.title;
-    if (reading) show(Math.max(0,pos),false);
+    byId(scripts?'scriptLink':'galleryLink').setAttribute('aria-current','page');
+    document.title = (scripts?'Scripts':'Interviews')+' · '+script.title;
+    if (reading) show(pos,false,/^\d+$/.test(word)?Number(word):undefined);
+    if (scripts && ids.length) {
+      versions.value = ids.includes(chosen) ? chosen : ids[0];
+      showVersion(versions.value);
+    }
+    window.scrollTo(0,0);
   }
   document.addEventListener('click',e=>{
     const a=e.target.closest('a[href]');
@@ -201,7 +237,7 @@ async function playClip(clip) {
   byId('clipNumber').textContent = number(clip)+'  ·  '+duration(p.seconds);
   byId('clipName').textContent = clipName(clip);
   byId('meta').textContent = [p.note, p.credit && 'Camera by '+p.credit].filter(Boolean).join(' · ');
-  byId('jump').href=scriptPath(clip);
+  byId('jump').href=interviewPath(clip);
   byId('source').textContent = source.media.split('/').pop();
   media.hidden=!p.video;
   sound.hidden=still.hidden=caption.hidden=p.video;
@@ -245,7 +281,7 @@ async function playClip(clip) {
     el.onerror=()=>{message.textContent='Playback unavailable. Close this preview and try again.';};
     try { await el.play(); } catch(e) { if (e.name!=='NotAllowedError' && currentPreview===turn) throw e; }
   } catch(e) {
-    if (turn===currentPreview) message.textContent='Preview unavailable. You can still open the script.';
+    if (turn===currentPreview) message.textContent='Preview unavailable. You can still open the transcript.';
   }
 }
 window.addEventListener('pageshow',e=>{if(e.persisted) location.reload();});

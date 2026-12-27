@@ -4,6 +4,8 @@
     "public": "public",
     "ignore": ["**/.*", "**/*.json", "**/*.jpg", "**/*.m4a", "**/*.mp4", "**/*.map"],
     "rewrites": [
+      {"source": "/interviews{,/**}", "destination": "/index.html"},
+      {"source": "/scripts{,/**}", "destination": "/index.html"},
       {"source": "/gallery{,/**}", "destination": "/index.html"},
       {"source": "/script{,/**}", "destination": "/index.html"}
     ],

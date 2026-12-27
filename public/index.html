@@ -24,7 +24,7 @@
   <div class="entry">
     <svg class="coral" aria-hidden="true"><use href="#logo"/></svg>
     <h1 id="title">Hope for Corals</h1>
-    <div class="entrysub">Interview gallery &amp; script</div>
+    <div class="entrysub">Interviews &amp; Scripts</div>
     <button id="connect" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2 0 6l6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4ZM6 10l-6 4 6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4Zm-6 5-6 4 6 4 6-4-6-4Z" fill="currentColor" stroke="none"/></svg>Sign in with Dropbox</button>
     <div role="status" id="notice">Opening the private collection…</div>
     <noscript>Enable JavaScript to open the private collection.</noscript>
@@ -32,8 +32,8 @@
 </section>
 <div id="workspace" hidden>
 <header>
-  <a href="/gallery" class="brand"><svg aria-hidden="true" class="coral"><use href="#logo"/></svg><span id="film">Hope for Corals</span></a>
-  <nav aria-label="Views" id="views"><a href="/gallery" id="galleryLink">Gallery</a><a href="/script" id="scriptLink">Script</a></nav>
+  <a href="/interviews" class="brand" aria-label="Hope for Corals interviews"><svg aria-hidden="true" class="coral"><use href="#logo"/></svg><span id="film">Hope for Corals</span></a>
+  <nav aria-label="Views" id="views"><a href="/interviews" id="galleryLink">Interviews</a><a href="/scripts" id="scriptLink">Scripts</a></nav>
   <button id="logout" title="Sign out" aria-label="Sign out"><svg><use href="#out"/></svg></button>
 </header>
 <section id="gallery" hidden>
@@ -44,17 +44,30 @@
   <div id="filterState" role="status"></div>
   <div id="cards"></div>
 </section>
+<section id="scripts" hidden>
+  <div class="galleryTop">
+    <div><div class="kicker">Hope for Corals</div><h1>Scripts</h1></div>
+    <select id="versions" aria-label="Documentary script version" hidden></select>
+  </div>
+  <div id="emptyScripts" hidden>
+    <h2>No script versions yet</h2>
+    <p>Each version will weave together excerpts from the interviews. Every excerpt will link back to the original transcript.</p>
+    <a href="/interviews" class="read">Browse interviews <svg><use href="#arrow"/></svg></a>
+  </div>
+  <div id="scriptStatus" role="status"></div>
+  <div id="documentary"></div>
+</section>
 <template id="card">
   <section class="clip">
     <button class="photo"><img alt="" loading="lazy"><span class="kind"><svg><use/></svg><span></span></span><span class="duration"></span></button>
-    <div class="clipInfo"><div class="seq"></div><h2></h2><div class="note"></div><a class="read">Read script <svg><use href="#arrow"/></svg></a></div>
+    <div class="clipInfo"><div class="seq"></div><h2></h2><div class="note"></div><a class="read">Read transcript <svg><use href="#arrow"/></svg></a></div>
   </section>
 </template>
 <dialog id="player">
   <div class="playerHead"><div><div class="seq" id="clipNumber"></div><h2 id="clipName"></h2></div><button id="close" aria-label="Close preview"><svg><use href="#x"/></svg></button></div>
   <div class="screen"><img id="still" alt="" hidden><video controls playsinline preload="metadata" id="media"></video><audio controls id="sound" preload="metadata" hidden></audio><div id="caption" hidden></div><div id="message" role="status"></div></div>
   <div id="meta"></div>
-  <div class="playerFoot"><span id="source"></span><a class="read" id="jump">Read script <svg><use href="#arrow"/></svg></a></div>
+  <div class="playerFoot"><span id="source"></span><a class="read" id="jump">Read transcript <svg><use href="#arrow"/></svg></a></div>
 </dialog>
 <section id="reader" hidden>
 <div id="shade" hidden></div>
