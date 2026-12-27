@@ -95,7 +95,10 @@ function renderDocumentary(version,transcripts) {
     heading.append(button,source);
     section.append(heading,fragment);
     section.dataset.passage = passages.length;
-    passages.push({clip, start, end, offset:total, section});
+    const paragraphs = Array.from(section.querySelectorAll('p[data-start-word]'), node=>({
+      node, start:words[Number(node.dataset.startWord)].start
+    }));
+    passages.push({clip, start, end, offset:total, section, paragraphs});
     total += end - start;
     result.append(section);
   }

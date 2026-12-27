@@ -100,7 +100,7 @@ video{display:block;width:100%;height:100%;object-fit:contain}
 #nowPlaying{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--teal)}
 #saved{flex:none}
 #documentary section{scroll-margin-top:calc(var(--bar) + 108px);cursor:pointer;border-radius:6px}
-#documentary section.current{background:#e1efe9;box-shadow:0 0 0 10px #e1efe9}
+#documentary p[aria-current="true"]{background:#e1efe9;box-shadow:0 0 0 6px #e1efe9;border-radius:5px}
 #documentary .passageHead .read{flex:1;min-width:0;align-self:center;margin:0}
 .cue{border-radius:50%;color:var(--teal);background:#e1ece6}
 .cue svg{width:16px;height:16px}

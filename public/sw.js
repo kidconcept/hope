@@ -1,5 +1,5 @@
 // Keep only the public interface here. Private content lives in IndexedDB.
-const cacheName = 'hope-shell-6';
+const cacheName = 'hope-shell-7';
 const assets = ['/index.html','/app.js','/app.css','/script.js','/script.css'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));

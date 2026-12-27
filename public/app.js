@@ -733,6 +733,9 @@ function scriptPlayer(parts,total) {
   const controls = byId('controls'), toggle = byId('toggle'), timeline = byId('timeline');
   const now = byId('nowPlaying'), output = byId('documentary');
   let current, next, selected, position = 0, playing = false, timer, scrubbing = false;
+  let paragraph, resumeTimer, autoTimer, dragging = false;
+  const events = new AbortController();
+  const passive = {passive:true, signal:events.signal};
   controls.hidden=false;
   timeline.max=total;
   byId('length').textContent=duration(Math.round(total));
@@ -746,16 +749,68 @@ function scriptPlayer(parts,total) {
   }
   function setPlaying(value) {
     playing = value;
+    if (!playing) stopScroll();
     toggle.querySelector('use').setAttribute('href',value?'#pause':'#play');
     toggle.setAttribute('aria-label',value?'Pause script':'Play script');
   }
-  function select(part,follow) {
+  // Ignore our own smooth scroll, but yield immediately to a finger, wheel or key.
+  function markAutoScroll() {
+    clearTimeout(autoTimer);
+    autoTimer=setTimeout(()=>{autoTimer=null;},600);
+  }
+  function stopScroll() {
+    if (!autoTimer) return;
+    clearTimeout(autoTimer);
+    autoTimer=null;
+    window.scrollTo({top:window.scrollY,behavior:'instant'});
+  }
+  function follow() {
+    if (!playing || !current || current.el.paused || !paragraph || scrubbing || dragging || resumeTimer) return;
+    const rect=paragraph.getBoundingClientRect();
+    const top=parseFloat(getComputedStyle(controls).top)+controls.offsetHeight+18;
+    const bottom=window.innerHeight-18;
+    if (rect.top>=top && rect.bottom<=bottom) return;
+    const gap=Math.max(0,Math.min((bottom-top)*.2,(bottom-top-rect.height)/2));
+    markAutoScroll();
+    window.scrollBy({top:rect.top-top-gap,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  }
+  function manualScroll() {
+    if (!playing && !resumeTimer) return;
+    stopScroll();
+    clearTimeout(resumeTimer);
+    resumeTimer=setTimeout(()=>{resumeTimer=null;follow();},3000);
+  }
+  window.addEventListener('wheel',manualScroll,passive);
+  window.addEventListener('touchmove',e=>{
+    if (e.target===timeline) return;
+    dragging=true;
+    manualScroll();
+  },passive);
+  function endDrag() {
+    if (!dragging) return;
+    dragging=false;
+    manualScroll();
+  }
+  window.addEventListener('touchend',endDrag,passive);
+  window.addEventListener('touchcancel',endDrag,passive);
+  window.addEventListener('keydown',e=>{
+    if (e.target.closest?.('input,select,textarea,button')) return;
+    if (['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key)) manualScroll();
+  },passive);
+  window.addEventListener('scroll',()=>autoTimer ? markAutoScroll() : manualScroll(),passive);
+
+  function select(part,time) {
     if (selected!==part) {
       selected?.section.classList.remove('current');
       selected=part;
       part?.section.classList.add('current');
     }
-    if (part && follow) part.section.scrollIntoView({block:'nearest',behavior:'smooth'});
+    const active=part?.paragraphs.findLast(p=>p.start<=time)?.node ?? part?.paragraphs[0]?.node;
+    if (paragraph===active) return;
+    paragraph?.removeAttribute('aria-current');
+    paragraph=active;
+    paragraph?.setAttribute('aria-current','true');
+    follow();
   }
   function release(slot) {
     if (!slot) return;
@@ -800,6 +855,7 @@ function scriptPlayer(parts,total) {
       if (slot!==current || !playing) return;
       now.textContent=clipName(part.clip);
       tick(slot);
+      follow();
     };
     el.ontimeupdate=()=>tick(slot);
     el.onended=()=>advance(slot);
@@ -832,6 +888,7 @@ function scriptPlayer(parts,total) {
     const remaining=part.end-el.currentTime;
     displayTime(part.offset+Math.max(0,el.currentTime-part.start));
     if (remaining<=.015) return advance(slot);
+    select(part,el.currentTime);
     clearTimeout(timer);
     if (!el.paused) timer=setTimeout(()=>tick(slot),Math.max(10,remaining*1000-8));
   }
@@ -849,7 +906,7 @@ function scriptPlayer(parts,total) {
       return;
     }
     displayTime(current.part.offset);
-    select(current.part,true);
+    select(current.part,current.part.start);
     next=prepare(current.index+1,parts[current.index+1]?.start);
     playReady(current);
   }
@@ -865,10 +922,11 @@ function scriptPlayer(parts,total) {
     displayTime(time>=total && play ? 0 : time);
     const index=parts.findLastIndex(part=>part.offset<=position+.0001);
     const part=parts[index];
-    select(part,true);
+    const sourceTime=part.start+(position-part.offset);
+    select(part,sourceTime);
     now.textContent=clipName(part.clip);
     if (!play) return;
-    current=prepare(index,part.start+position-part.offset);
+    current=prepare(index,sourceTime);
     next=prepare(index+1,parts[index+1]?.start);
     prioritize(parts,index);
     playReady(current);
@@ -896,7 +954,11 @@ function scriptPlayer(parts,total) {
   setPlaying(false);
   now.textContent='Play script';
   return {dispose(){
+    events.abort();
+    clearTimeout(resumeTimer);
+    stopScroll();
     reset();
+    select(null);
     controls.hidden=byId('scriptLogin').hidden=true;
     toggle.onclick=timeline.oninput=timeline.onchange=output.onclick=null;
   }};
