@@ -27,6 +27,7 @@ let db, signedOut = false, library, audioError = false, saved = new Set();
 const scripts = new Map(), pendingAudio = new Map();
 let titles = {};
 let favorites = new Map(), pendingFavorites = new Map(), sendingFavorites = false;
+let favoriteRetry, retryDelay = 2000;
 let queue = [], filling = false, downloading = false;
 
 async function openLibrary() {
@@ -98,6 +99,7 @@ if (channel) channel.onmessage = event=>{
 async function signOut(notify=true) {
   if (signedOut) return;
   signedOut = true;
+  clearTimeout(favoriteRetry);
   mediaAuth = null;
   clearPlayer();
   byId('nameDialog').close();
@@ -385,7 +387,7 @@ function requestRuth(message) {
       if (response.error==='signin') syncLogin.hidden=false;
       resolve(response);
     };
-    const timer=setTimeout(()=>finish({error:'unavailable'}),message.type==='hope-library'?30000:12000);
+    const timer=setTimeout(()=>finish({error:'unavailable'}),message.type==='hope-titles'?12000:30000);
     window.addEventListener('offline',offline);
     pipe.port1.onmessage=e=>finish(e.data);
     frame.hidden=true;
@@ -495,11 +497,13 @@ function favoriteNotice(error) {
   if (notice.hidden) return;
   byId('retryFavorites').hidden=error==='offline';
   notice.querySelector('span').textContent=error==='offline'
-    ? 'Favorites will sync when you reconnect.' : 'Could not sync favorites with Ruth.';
+    ? 'Favorites will sync when you reconnect.'
+    : error==='unavailable' ? 'Favorites pending. Retrying automatically…' : 'Could not sync favorites with Ruth.';
 }
 // Only send the latest choice per passage. A tap during a request stays queued.
 async function syncFavorites() {
   if (sendingFavorites || signedOut) return;
+  clearTimeout(favoriteRetry);
   sendingFavorites=true;
   try {
     do {
@@ -507,7 +511,17 @@ async function syncFavorites() {
       const change=pendingFavorites.values().next().value;
       const result=await requestRuth({type:'hope-favorites',change});
       if (signedOut) return;
-      if (!Array.isArray(result.favorites)) return favoriteNotice(result.error || 'unavailable');
+      if (!Array.isArray(result.favorites)) {
+        const error=result.error || 'unavailable';
+        // Reopen the connection and send the latest choice, even if the tap
+        // happened during a previous request or while Ruth was loading.
+        if (error==='unavailable' && pendingFavorites.size) {
+          favoriteRetry=setTimeout(syncFavorites,retryDelay);
+          retryDelay=Math.min(60000,retryDelay*2);
+        }
+        return favoriteNotice(error);
+      }
+      retryDelay=2000;
       if (change && pendingFavorites.get(favoriteKey(change))===change) {
         pendingFavorites.delete(favoriteKey(change));
       }
@@ -669,6 +683,8 @@ function build(cached) {
     if (refreshing) { refreshAgain=true; return; }
     refreshing=true;
     try {
+      const hasChanges=pendingFavorites.size>0;
+      if (hasChanges) syncFavorites();
       retryOnFocus=!!(await syncLibrary());
       if (retryOnFocus || signedOut) return;
       const oldCount=display.script.sequence.length;
@@ -691,7 +707,7 @@ function build(cached) {
         if (!player && !viewingFavorites()) route();
         refreshNames();
       }
-      syncFavorites();
+      if (!hasChanges) syncFavorites();
       if (downloading) prioritize();
       updateSaved();
     } finally {
