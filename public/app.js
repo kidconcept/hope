@@ -22,6 +22,7 @@ const stores = ['metadata','scripts','audio'];
 let db, signedOut = false, library, audioError = false, saved = new Set();
 const scripts = new Map(), pendingAudio = new Map();
 let titles = {};
+let favorites = new Map(), pendingFavorites = new Map(), sendingFavorites = false;
 let queue = [], filling = false, downloading = false;
 
 async function openLibrary() {
@@ -35,6 +36,8 @@ async function openLibrary() {
     library = await read('metadata','library');
     if (library) {
       titles = await read('metadata','titles') || {};
+      const state = await read('metadata','favorites');
+      if (state) ({favorites,pendingFavorites}=state);
       saved = new Set(await read('audio'));
       downloading = !!(await read('metadata','started'));
       for (const id of await read('scripts')) scripts.set(id,await read('scripts',id));
@@ -66,6 +69,8 @@ async function clearLibrary() {
   saved.clear();
   scripts.clear();
   titles = {};
+  favorites.clear();
+  pendingFavorites.clear();
   library = null;
   downloading = false;
   if (!db) return;
@@ -197,7 +202,7 @@ async function login() {
     if (!response.ok) return promptLogin('Dropbox could not complete sign-in. Please try again.');
     const data = await response.json();
     session.setItem('hope-session',JSON.stringify({token:data.access_token, account:data.account_id, until:Date.now()+1000*data.expires_in}));
-    if (/^\/(?:(?:gallery|interviews(?:\/\d+)?|scripts?)\/?)?(?:#(?:interview_\d+(?::\d+)?|script_\d+|word-\d+))?$/.test(req.back)) history.replaceState(null,'',req.back);
+    if (/^\/(?:(?:gallery|interviews(?:\/\d+)?|scripts?)\/?)?(?:#(?:interview_\d+(?::\d+)?|script_\d+|favorites|word-\d+))?$/.test(req.back)) history.replaceState(null,'',req.back);
   }
   const auth = JSON.parse(session.getItem('hope-session') || 'null');
   if (auth?.token && auth.until>Date.now()) {
@@ -291,13 +296,15 @@ const preview = clip => display.previews[clip];
 const interviewPath = (clip,word) => '/interviews/'+clip.split('_')[1]+(word==null?'':'#word-'+word);
 const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 
-// Only version IDs and titles cross origins. Each site keeps its own credentials.
+// Only version names and passage references cross origins. Credentials stay on each site.
 const ruthOrigin = location.hostname==='hope.danvallentyne.com'
   ? 'https://ruth.danvallentyne.com' : 'https://ruth.olas.cc';
 const versionLabel = id => 'Version '+Number(id.slice(7));
 const scriptName = id => titles[id] || scripts.get(id)?.title || versionLabel(id);
-const optionLabel = id => scriptName(id)===versionLabel(id) ? versionLabel(id) : versionLabel(id)+' · '+scriptName(id);
-function requestTitles(id,title) {
+const optionLabel = id => id==='favorites' ? 'Favorites ('+favorites.size+')'
+  : scriptName(id)===versionLabel(id) ? versionLabel(id) : versionLabel(id)+' · '+scriptName(id);
+const requestTitles = (id,title) => requestRuth({type:'hope-titles',id,title});
+function requestRuth(message) {
   return new Promise(resolve=>{
     const frame=document.createElement('iframe');
     const pipe=new MessageChannel();
@@ -311,7 +318,7 @@ function requestTitles(id,title) {
     pipe.port1.onmessage=e=>finish(e.data);
     frame.hidden=true;
     frame.src=ruthOrigin+'/hope-titles';
-    frame.onload=()=>frame.contentWindow.postMessage({type:'hope-titles',id,title},ruthOrigin,[pipe.port2]);
+    frame.onload=()=>frame.contentWindow.postMessage(message,ruthOrigin,[pipe.port2]);
     document.body.append(frame);
   });
 }
@@ -321,7 +328,7 @@ function applyTitles(names) {
   const versions=byId('versions');
   for (const option of versions.options) option.textContent=optionLabel(option.value);
   const heading=byId('documentary').querySelector('h2');
-  if (heading) heading.textContent=scriptName(versions.value);
+  if (heading && versions.value!=='favorites') heading.textContent=scriptName(versions.value);
 }
 function setupRename(versions) {
   const dialog=byId('nameDialog'), field=byId('scriptName'), save=byId('saveName');
@@ -376,6 +383,82 @@ function setupRename(versions) {
   return refreshNames;
 }
 
+const favoriteKey = ({clip,startWord,endWord})=>clip+':'+startWord+':'+endWord;
+const viewingFavorites = ()=>!byId('scripts').hidden && byId('versions').value==='favorites';
+function paintHeart(button) {
+  const key=button.dataset.favorite;
+  button.setAttribute('aria-pressed',favorites.has(key));
+  button.classList.toggle('pending',pendingFavorites.has(key));
+}
+function favoriteButton(range,time) {
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='heart';
+  button.dataset.favorite=favoriteKey(range);
+  button.setAttribute('aria-label','Favorite paragraph at '+clock(time));
+  button.innerHTML='<svg aria-hidden="true"><use href="#heart"/></svg>';
+  paintHeart(button);
+  button.onclick=e=>{
+    e.stopPropagation();
+    const key=button.dataset.favorite, saved=!favorites.has(key);
+    if (saved) favorites.set(key,range);
+    else favorites.delete(key);
+    pendingFavorites.set(key,{...range,saved});
+    refreshFavorites(true);
+    syncFavorites();
+  };
+  return button;
+}
+function refreshFavorites(changed) {
+  write('metadata','favorites',{favorites,pendingFavorites});
+  document.querySelectorAll('.heart').forEach(paintHeart);
+  byId('versions').querySelector('[value="favorites"]').textContent=optionLabel('favorites');
+  if (changed && viewingFavorites()) {
+    clearPlayer();
+    showVersion('favorites');
+  }
+}
+function favoriteNotice(error) {
+  const notice=byId('favoriteNotice');
+  notice.hidden=!error || (!pendingFavorites.size && !viewingFavorites());
+  byId('favoriteLogin').hidden=error!=='signin';
+  byId('retryFavorites').hidden=error==='offline';
+  notice.querySelector('span').textContent=error==='offline'
+    ? 'Reconnect to sync favorites with Ruth.'
+    : error==='signin' ? 'Sign in to sync favorites.' : 'Could not sync favorites with Ruth.';
+}
+// Only send the latest choice per passage. A tap during a request stays queued.
+async function syncFavorites() {
+  if (sendingFavorites || signedOut) return;
+  sendingFavorites=true;
+  try {
+    do {
+      if (!navigator.onLine) return favoriteNotice('offline');
+      const change=pendingFavorites.values().next().value;
+      const result=await requestRuth({type:'hope-favorites',change});
+      if (signedOut) return;
+      if (!Array.isArray(result.favorites)) return favoriteNotice(result.error || 'unavailable');
+      if (change && pendingFavorites.get(favoriteKey(change))===change) {
+        pendingFavorites.delete(favoriteKey(change));
+      }
+      const updated=new Map();
+      for (const range of result.favorites) {
+        if (display.script.sequence.some(p=>p.clip===range.clip && p.startWord<=range.startWord && p.endWord>=range.endWord)) {
+          updated.set(favoriteKey(range),range);
+        }
+      }
+      for (const [key,{saved,...range}] of pendingFavorites) {
+        if (saved) updated.set(key,range);
+        else updated.delete(key);
+      }
+      const changed=[...updated.keys()].join()!==[...favorites.keys()].join();
+      favorites=updated;
+      refreshFavorites(changed);
+      favoriteNotice(null);
+    } while (pendingFavorites.size);
+  } finally { sendingFavorites=false; }
+}
+
 // Each private script_NN.json contains a title and an ordered sequence of
 // {clip, startWord, endWord} ranges. A clip may appear as often as needed.
 function showVersion(id) {
@@ -383,13 +466,18 @@ function showVersion(id) {
   byId('rename').hidden=true;
   output.replaceChildren();
   try {
-    const version = scripts.get(id);
+    const savedList = id==='favorites';
+    if (savedList && !favorites.size) {
+      status.textContent = 'Tap a heart beside a paragraph to save it here.';
+      return;
+    }
+    const version = savedList ? {title:'Favorites',sequence:[...favorites.values()]} : scripts.get(id);
     if (!version) throw new Error('Version unavailable');
-    const {result,passages,total} = renderDocumentary({...version,title:scriptName(id)},display.transcripts);
+    const {result,passages,total} = renderDocumentary(savedList ? version : {...version,title:scriptName(id)},display.transcripts);
     output.append(result);
     storedVersion = !!db && !audioError;
-    player = scriptPlayer(passages,total);
-    byId('rename').hidden=false;
+    if (passages.length) player = scriptPlayer(passages,total);
+    byId('rename').hidden=savedList;
     updateSaved();
     status.textContent = '';
   } catch {
@@ -402,6 +490,14 @@ function build(files) {
   const ids = [...files].filter(name=>/^script_\d+\.json$/.test(name))
     .map(name=>name.slice(0,-5)).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
   for (const id of ids) versions.add(new Option(optionLabel(id),id));
+  versions.add(new Option(optionLabel('favorites'),'favorites'));
+  byId('favoriteLogin').href=ruthOrigin+'/';
+  byId('retryFavorites').onclick=syncFavorites;
+  byId('dismissFavorites').onclick=()=>{byId('favoriteNotice').hidden=true;};
+  window.addEventListener('online',syncFavorites);
+  window.addEventListener('focus',()=>{
+    if (pendingFavorites.size || viewingFavorites()) syncFavorites();
+  });
   const refreshNames=setupRename(versions);
   versions.hidden = !ids.length;
   byId('emptyScripts').hidden = !!ids.length;
@@ -464,11 +560,13 @@ function build(files) {
       loadMedia(chosen);
       renderTranscript(part,transcripts,script.sources[chosen],word);
     }
-    if (scripts && ids.length) {
-      versions.value = ids.includes(chosen) ? chosen : ids[0];
+    if (scripts && (ids.length || chosen==='favorites')) {
+      versions.value = chosen==='favorites' || ids.includes(chosen) ? chosen : ids[0];
       showVersion(versions.value);
       if (entering) refreshNames();
+      if (viewingFavorites()) syncFavorites();
     }
+    if (!viewingFavorites() && !pendingFavorites.size) favoriteNotice(null);
   }
   document.addEventListener('click',e=>{
     const a=e.target.closest('a[href]');
@@ -506,6 +604,7 @@ function build(files) {
     } catch { /* Keep listening to the saved edit. */ }
   });
   route();
+  if (!viewingFavorites()) syncFavorites();
 }
 function subtitles(clip) {
   const result=[];

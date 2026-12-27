@@ -29,9 +29,11 @@ function renderPassage({clip,startWord:first,endWord}, transcripts, interactive)
     }
     if (!para || cue.newpara) {
       para = document.createElement('p');
+      para.dataset.startWord = Math.max(first, offset);
       fragment.append(para);
       inPara = 0;
     }
+    para.dataset.endWord = Math.min(endWord, words.length);
     for (let j = Math.max(first, offset); j <= Math.min(last, words.length-1); j++) {
       if (inPara++) para.append(' ');
       if (interactive) {
@@ -46,6 +48,12 @@ function renderPassage({clip,startWord:first,endWord}, transcripts, interactive)
     if (inPara >= 65 || (inPara >= 32 && /[.!?…][”")]*$/.test(cue.text))) para = null;
   }
   if (!Number.isInteger(first) || !Number.isInteger(endWord) || first < 0 || first > last || last >= words.length) throw new Error('Invalid word range for '+clip);
+  for (const p of fragment.querySelectorAll('p')) {
+    const startWord = Number(p.dataset.startWord);
+    if (startWord < Number(p.dataset.endWord)) {
+      p.prepend(favoriteButton({clip,startWord,endWord:Number(p.dataset.endWord)},words[startWord].start));
+    }
+  }
   return {fragment,words};
 }
 
@@ -71,7 +79,13 @@ function renderDocumentary(version,transcripts) {
     timing.textContent = clock(words[startWord].start)+' – '+clock(words[endWord-1].end);
     source.append(timing);
     const start = words[startWord].start, end = words[endWord-1].end;
-    if (!(end > start)) throw new Error('No playable audio in '+clip);
+    // Some brief replies have a single point timestamp. Keep the text and source.
+    if (!(end > start)) {
+      timing.textContent = clock(start)+' · Point only';
+      section.append(source,fragment);
+      result.append(section);
+      continue;
+    }
     const button = document.createElement('button');
     button.className = 'cue';
     button.setAttribute('aria-label','Play from '+number(clip)+' at '+clock(start));
