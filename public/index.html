@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#123d40">
+<meta name="robots" content="noindex,nofollow">
+<title>Hope for Corals</title>
+<link rel="stylesheet" href="/script.css">
+<link rel="stylesheet" href="/app.css">
+<script defer src="/script.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><defs>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></symbol>
+<symbol id="logo" viewBox="0 0 40 40"><path d="M18 36c0-6 7-11 4-18s-5-8-3-14M22 22c1-8 8-6 8-14M20 29c-7-7-11-2-15-11M15 25c-4-5 0-9-5-15M12 16l4-4M22 27c3-4 13 1 14-11M31 24l-3-5M20 12l4-4M25 35c3-5 8-2 11-7"/></symbol>
+<symbol id="out" viewBox="0 0 24 24"><path d="M10 4H4v16h6m5-13 5 5-5 5m-6-5h11"/></symbol>
+<symbol id="audio" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-15v10m4-8v6"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z" fill="currentColor"/></symbol>
+</defs></svg>
+<section id="gate" aria-labelledby="title">
+  <div class="entry">
+    <svg class="coral" aria-hidden="true"><use href="#logo"/></svg>
+    <h1 id="title">Hope for Corals</h1>
+    <div class="entrysub">Interview gallery &amp; script</div>
+    <button id="connect" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2 0 6l6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4ZM6 10l-6 4 6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4Zm-6 5-6 4 6 4 6-4-6-4Z" fill="currentColor" stroke="none"/></svg>Sign in with Dropbox</button>
+    <div role="status" id="notice">Opening the private collection…</div>
+    <noscript>Enable JavaScript to open the private collection.</noscript>
+  </div>
+</section>
+<div id="workspace" hidden>
+<header>
+  <a href="/gallery" class="brand"><svg aria-hidden="true" class="coral"><use href="#logo"/></svg><span id="film">Hope for Corals</span></a>
+  <nav aria-label="Views" id="views"><a href="/gallery" id="galleryLink">Gallery</a><a href="/script" id="scriptLink">Script</a></nav>
+  <button id="logout" title="Sign out" aria-label="Sign out"><svg><use href="#out"/></svg></button>
+</header>
+<section id="gallery" hidden>
+  <div class="galleryTop">
+    <div><div class="kicker">Hope for Corals</div><h1>Interviews <span id="total"></span></h1></div>
+    <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg><input id="find" type="search" aria-label="Search interviews" placeholder="Search names or spoken words"></label>
+  </div>
+  <div id="filterState" role="status"></div>
+  <div id="cards"></div>
+</section>
+<template id="card">
+  <section class="clip">
+    <button class="photo"><img alt="" loading="lazy"><span class="kind"><svg><use/></svg><span></span></span><span class="duration"></span></button>
+    <div class="clipInfo"><div class="seq"></div><h2></h2><div class="note"></div><a class="read">Read script <svg><use href="#arrow"/></svg></a></div>
+  </section>
+</template>
+<dialog id="player">
+  <div class="playerHead"><div><div class="seq" id="clipNumber"></div><h2 id="clipName"></h2></div><button id="close" aria-label="Close preview"><svg><use href="#x"/></svg></button></div>
+  <div class="screen"><img id="still" alt="" hidden><video controls playsinline preload="metadata" id="media"></video><audio controls id="sound" preload="metadata" hidden></audio><div id="caption" hidden></div><div id="message" role="status"></div></div>
+  <div id="meta"></div>
+  <div class="playerFoot"><span id="source"></span><a class="read" id="jump">Read script <svg><use href="#arrow"/></svg></a></div>
+</dialog>
+<section id="reader" hidden>
+<div id="shade" hidden></div>
+<aside id="index" aria-label="Interview index">
+  <div class="indexTitle">Interviews <span id="count"></span>
+    <button id="shut" aria-label="Close interview index"><svg aria-hidden="true"><use href="#x"/></svg></button>
+  </div>
+  <nav id="list" aria-label="Interviews"></nav>
+</aside>
+<main>
+  <article>
+    <div class="readerTools"><div class="kicker" id="number"></div><button id="listen">Play</button><button id="browse" aria-controls="index" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h13M8 12h13M8 19h13M3 5h.3M3 12h.3M3 19h.3"/></svg>Interviews
+  </button>
+</div>
+    <h1 tabindex="-1" id="names"></h1>
+    <div id="lines"></div>
+    
+  </article>
+  <footer>
+    <div class="details" id="details" hidden>
+      <div aria-live="polite" aria-atomic="true"><strong id="quoted"></strong><span id="time"></span><div id="file"></div></div>
+      <button id="clear" aria-label="Close word details"><svg aria-hidden="true"><use href="#x"/></svg></button>
+    </div>
+    <div class="paging">
+      <button id="prev"><svg class="back" aria-hidden="true"><use href="#arrow"/></svg>Previous</button>
+      <span id="position"></span>
+      <button id="next">Next<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    </div>
+  </footer>
+</main>
+</section>
+</div>
+</body>
+</html>

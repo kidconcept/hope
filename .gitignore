@@ -16,3 +16,4 @@ gha-creds-*.json
 *.xlsx
 *transcript*.txt
 Interviewees.txt
+*.m4a
