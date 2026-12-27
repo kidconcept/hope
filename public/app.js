@@ -15,10 +15,10 @@ const duration = seconds => {
   return minutes+':'+two(seconds);
 };
 let active, display, currentPreview, objectUrl, mediaCheck;
-let mediaAuth, renewing;
+let viewer, mediaAuth, renewing;
 let videos;
-// The renewable Dropbox grant stays in this site's IndexedDB. Access tokens
-// stay in the tab. Neither is sent to Ruth or put in the offline shell.
+// Keep the owner's original offline library and personal Dropbox connection.
+// Members have separate libraries and receive only the requested preview.
 const shell = 'serviceWorker' in navigator
   ? navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(()=>true,()=>!!navigator.serviceWorker.controller)
   : Promise.resolve(false);
@@ -33,7 +33,7 @@ let queue = [], filling = false, downloading = false;
 async function openLibrary() {
   try {
     db = await new Promise((resolve,reject)=>{
-      const request = indexedDB.open('hope',1);
+      const request = indexedDB.open(viewer.role==='owner' ? 'hope' : 'hope-'+viewer.userId,1);
       request.onupgradeneeded = ()=>stores.forEach(name=>request.result.createObjectStore(name));
       request.onsuccess = ()=>resolve(request.result);
       request.onerror = ()=>reject(request.error);
@@ -94,12 +94,14 @@ async function clearLibrary() {
 }
 const channel = typeof BroadcastChannel === 'function' && new BroadcastChannel('hope-session');
 if (channel) channel.onmessage = event=>{
-  if (event.data==='signout') signOut(false);
+  if (!viewer || signedOut) return;
+  if (event.data.active && event.data.active!==viewer.userId) location.reload();
+  if (event.data.signedOut===viewer.userId || event.data==='signout') signOut(false);
 };
 async function signOut(notify=true) {
   if (signedOut) return;
+  const logout=notify && viewer.role==='member' ? requestRuth({type:'hope-logout'}) : null;
   signedOut = true;
-  disconnectRuth();
   syncDialog.close();
   clearTimeout(favoriteRetry);
   mediaAuth = null;
@@ -109,7 +111,10 @@ async function signOut(notify=true) {
   byId('gate').hidden = false;
   session.removeItem('hope-session');
   session.removeItem('hope-login');
-  if (notify && channel) channel.postMessage('signout');
+  localStorage.removeItem('hope-viewer');
+  if (notify && channel) channel.postMessage({signedOut:viewer.userId});
+  await logout;
+  disconnectRuth();
   try {
     // The initiating tab clears the shared database, including the grant.
     if (notify) await clearLibrary();
@@ -203,10 +208,16 @@ async function loadAudio(clip) {
     saved.delete(clip);
   }
   if (!mediaAuth || !navigator.onLine) throw new Error('Missing audio');
-  const r = await download('/'+clip+'.m4a');
-  if (!r.ok) throw new Error('Download failed');
-  const file = await r.blob();
-  if (!file.size || signedOut) throw new Error('No audio');
+  let file;
+  if (mediaAuth.shared) {
+    const result=await requestRuth({type:'hope-media',action:'audio',clip});
+    file=result.audio;
+  } else {
+    const r=await download('/'+clip+'.m4a');
+    if (!r.ok) throw new Error('Download failed');
+    file=await r.blob();
+  }
+  if (!file?.size || signedOut) throw new Error('No audio');
   const audio = file.slice(0,file.size,'audio/mp4');
   if (downloading && db) {
     if (await write('audio',clip,audio)) saved.add(clip);
@@ -231,27 +242,27 @@ async function fillCache() {
   while (queue.length && mediaAuth && navigator.onLine && !audioError) {
     const clip = queue.shift();
     if (!saved.has(clip)) await getAudio(clip).catch(()=>null);
-    if (!mediaAuth?.token) break;
+    if ((!mediaAuth?.shared && !mediaAuth?.token) || !saved.has(clip)) break;
   }
   filling = false;
   updateSaved();
 }
 function promptLogin(message,signin=false) {
   byId('notice').textContent=message;
-  byId('libraryLogin').href=ruthOrigin+'/';
   byId('libraryLogin').hidden=!signin;
   byId('retryLibrary').hidden=signin;
-  if (signin) window.addEventListener('focus',()=>location.reload(),{once:true});
 }
-connect.onclick = async () => {
+connect.onclick=()=>startDropbox(false);
+async function startDropbox(shared) {
+  if (viewer.role!=='owner') return;
   connect.disabled = true;
   const state = random(), verifier = random();
   const code_challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
-  session.setItem('hope-login',JSON.stringify({state, verifier, back:location.pathname+location.hash}));
+  session.setItem('hope-login',JSON.stringify({state, verifier, shared, back:location.pathname+location.hash}));
   const params = new URLSearchParams({client_id:appKey,redirect_uri:redirect,response_type:'code',
     code_challenge,code_challenge_method:'S256',state,scope:'files.content.read files.metadata.read',token_access_type:'offline'});
   location.assign('https://www.dropbox.com/oauth2/authorize?'+params);
-};
+}
 async function finishMediaLogin() {
   const query = new URLSearchParams(location.search);
   if (!query.has('code') && !query.has('error')) return;
@@ -260,6 +271,11 @@ async function finishMediaLogin() {
   history.replaceState(null,'','/');
   if (!req || !req.state || query.get('state')!==req.state) return;
   if (/^\/(?:(?:gallery|interviews(?:\/\d+)?|scripts?)\/?)?(?:#(?:interview_\d+(?::\d+)?|script_\d+|favorites|word-\d+))?$/.test(req.back)) history.replaceState(null,'',req.back);
+  if (req.shared) {
+    const result=query.has('code') && await requestRuth({type:'hope-media',action:'connect',
+      verifier:req.verifier,code:query.get('code')});
+    return {setup:result?.ready===true};
+  }
   if (!query.has('code')) return;
   const response = await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',
     body:new URLSearchParams({client_id:appKey,code:query.get('code'),grant_type:'authorization_code',
@@ -268,20 +284,13 @@ async function finishMediaLogin() {
   const data = await response.json();
   if (data.access_token && data.account_id) return data;
 }
-async function login() {
-  if (session.getItem('hope-closed')) {
-    byId('retryLibrary').textContent='Open Hope';
-    return promptLogin('Offline files removed. Ruth sign-in is managed separately.');
-  }
-  const fresh=await finishMediaLogin().catch(()=>null);
-  await openLibrary();
-  if (signedOut) return;
+async function openPersonalMedia(fresh) {
   const tab=JSON.parse(session.getItem('hope-session') || 'null');
   const grant=fresh ? {account:fresh.account_id,refreshToken:fresh.refresh_token}
     : await read('metadata','dropbox')?.catch(()=>null);
   const account=grant?.account || tab?.account;
   if (library?.account && account && library.account!==account) {
-    if (channel) channel.postMessage('signout');
+    if (channel) channel.postMessage({signedOut:viewer.userId});
     await clearLibrary();
     videos=null;
   }
@@ -298,6 +307,46 @@ async function login() {
       if (!mediaAuth.refreshToken) setTimeout(expireSession, Math.min(2147483647,tab.until-Date.now()));
     }
   }
+}
+async function login() {
+  const back=session.getItem('hope-return');
+  const failed=new URLSearchParams(location.search).get('signin')==='failed';
+  session.removeItem('hope-return');
+  if (back && location.pathname==='/' && (!location.search || failed)) {
+    const target=new URL(back,location.origin);
+    if (target.origin===location.origin) history.replaceState(null,'',target.href);
+  }
+  if (failed) return promptLogin('Sign-in was interrupted. Try again.',true);
+  if (session.getItem('hope-closed')) return promptLogin('Signed out of Hope.',true);
+  const result=navigator.onLine ? await requestRuth({type:'hope-access'})
+    : {viewer:JSON.parse(localStorage.getItem('hope-viewer') || 'null')};
+  if (!result.viewer?.userId || !['member','owner'].includes(result.viewer.role)) {
+    if (result.error==='signin' || result.error==='denied') {
+      localStorage.removeItem('hope-viewer');
+      return promptLogin(result.error==='denied' ? 'This Google account does not have Hope access.' : '',true);
+    }
+    return promptLogin('Cannot check access to Hope. Check your connection and retry.');
+  }
+  viewer=result.viewer;
+  localStorage.setItem('hope-viewer',JSON.stringify(viewer));
+  if (channel) channel.postMessage({active:viewer.userId});
+  const fresh=viewer.role==='owner' && await finishMediaLogin().catch(()=>null);
+  if (viewer.role==='owner' && (fresh?.setup!==undefined || new URLSearchParams(location.search).get('setup')==='media')) {
+    history.replaceState(null,'','/');
+    const ready=fresh?.setup ?? viewer.mediaReady;
+    const action=byId('retryLibrary');
+    action.textContent=ready ? 'Open interviews' : 'Connect Dropbox for Hope';
+    if (!ready) action.onclick=()=>{action.disabled=true;startDropbox(true);};
+    return promptLogin(ready ? 'Shared playback is connected.' : fresh
+      ? 'Please retry with the Dropbox account holding the previews.'
+      : 'Allow approved Hope members to play the existing previews. This connection is read-only.');
+  }
+  await openLibrary();
+  if (signedOut) return;
+  if (viewer.role==='owner') await openPersonalMedia(fresh);
+  else session.removeItem('hope-session');
+  if (signedOut) return;
+  if (!mediaAuth && (viewer.mediaReady || viewer.role==='member')) mediaAuth={shared:true};
   const cached=!!library;
   if (!cached) {
     const error=await syncLibrary();
@@ -338,6 +387,10 @@ async function syncLibrary() {
 // This optional inventory only updates video badges. It never gates reading.
 async function refreshVideos() {
   if (!mediaAuth || !navigator.onLine) return;
+  if (mediaAuth.shared) {
+    videos=new Set(display.script.sequence.map(part=>part.clip));
+    return;
+  }
   try {
     const available=new Set();
     let cursor;
@@ -371,7 +424,14 @@ const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 // The private collection crosses the same trusted bridge as names and favorites. Credentials stay on each site.
 const ruthOrigin = location.hostname==='hope.danvallentyne.com'
   ? 'https://ruth.danvallentyne.com' : 'https://ruth.olas.cc';
-byId('ruthSignIn').href=ruthOrigin+'/';
+for (const id of ['libraryLogin','ruthSignIn','ruthLogin']) {
+  const link=byId(id);
+  link.href=ruthOrigin+'/hope-login';
+  link.addEventListener('click',()=>{
+    session.setItem('hope-return',location.pathname+location.search+location.hash);
+    session.removeItem('hope-closed');
+  });
+}
 let connection, needsLogin=false, syncFailures=0, syncIssue='', lastSync=0, localError=false;
 const syncDialog=byId('syncDialog');
 function updateSyncStatus() {
@@ -390,7 +450,7 @@ function updateSyncStatus() {
   byId('syncTime').textContent=lastSync ? new Date(lastSync).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}) : 'No sync confirmed';
   byId('syncIssue').textContent=localError ? 'This browser could not save favorites locally.'
     : state==='offline' ? 'Offline. Changes will sync when you reconnect.'
-    : needsLogin ? 'Ruth needs you to sign in.'
+    : needsLogin ? 'Hope needs you to sign in.'
     : sendingFavorites ? 'Syncing…' : syncIssue || (pendingFavorites.size ? 'Waiting to sync.' : 'Favorites synced.');
 }
 syncLogin.onclick=()=>{updateSyncStatus();syncDialog.showModal();};
@@ -434,6 +494,7 @@ function requestRuth(message) {
       link.pending.delete(cancel);
       link.frame.removeEventListener('load',send);
       pipe.port1.close();
+      if (response.error==='changed' || (viewer && response.error==='denied')) location.reload();
       if (response.error==='signin') {
         needsLogin=true;
         updateSyncStatus();
@@ -442,13 +503,13 @@ function requestRuth(message) {
     };
     const send=()=>{
       stage='connection';
-      link.frame.contentWindow.postMessage({...message,progress:true},ruthOrigin,[pipe.port2]);
+      link.frame.contentWindow.postMessage({...message,userId:viewer?.userId,progress:true},ruthOrigin,[pipe.port2]);
     };
     const timer=setTimeout(()=>{
       cancel();
       // A slow library download need not interrupt a working favorites connection.
       if (stage!=='database' || message.type==='hope-favorites') disconnectRuth(link);
-    },message.type==='hope-library'?30000:12000);
+    },message.type==='hope-media'?60000:message.type==='hope-library'?30000:12000);
     link.pending.add(cancel);
     pipe.port1.onmessage=e=>{
       if (e.data.stage) stage=e.data.stage;
@@ -470,7 +531,6 @@ function setupRename(versions) {
   const dialog=byId('nameDialog'), field=byId('scriptName'), save=byId('saveName');
   const message=byId('nameMessage'), link=byId('ruthLogin');
   let id, revision=0;
-  link.href=ruthOrigin+'/';
   async function refreshNames() {
     if (!navigator.onLine || !versions.length || signedOut) return;
     const request=++revision;
@@ -575,14 +635,14 @@ async function syncFavorites() {
         if (result.error==='offline' || result.error==='signin') return;
         syncFailures++;
         const problems={
-          loading:'The Ruth sync page did not load.',
-          connection:'The Ruth sync page did not answer.',
-          session:'The Ruth session check did not finish.',
-          database:'Ruth did not confirm the favorites request.'
+          loading:'The Hope sync page did not load.',
+          connection:'The Hope sync page did not answer.',
+          session:'The Hope session check did not finish.',
+          database:'Hope did not confirm the favorites request.'
         };
-        syncIssue=Array.isArray(rows) ? 'Ruth did not confirm the latest change.'
-          : result.error==='invalid' ? 'Ruth rejected the passage range.'
-          : problems[result.stage] || 'Ruth did not return the favorites list.';
+        syncIssue=Array.isArray(rows) ? 'Hope did not confirm the latest change.'
+          : result.error==='invalid' ? 'Hope rejected the passage range.'
+          : problems[result.stage] || 'Hope did not return the favorites list.';
         if (result.code) syncIssue+=' ('+result.code+')';
         if (pendingFavorites.size || syncFailures<2) {
           favoriteRetry=setTimeout(syncFavorites,retryDelay);
@@ -633,7 +693,7 @@ function showVersion(id) {
     output.append(result);
     storedVersion = !!db && !audioError;
     if (passages.length) player = scriptPlayer(passages,total);
-    byId('rename').hidden=savedList;
+    byId('rename').hidden=savedList || viewer.role!=='owner';
     updateSaved();
     status.textContent = '';
   } catch {
@@ -1127,10 +1187,20 @@ async function loadMedia(clip) {
     if (!/^interview_\d+$/.test(clip)) throw new Error();
     const path='/'+clip+'.mp4';
     if (p.video) {
-      const response=await dropboxRequest('https://api.dropboxapi.com/2/files/get_temporary_link',
-        {'Content-Type':'application/json'},JSON.stringify({path}));
-      if (!response.ok) throw new Error();
-      const {link}=await response.json();
+      let link;
+      if (mediaAuth.shared) {
+        const result=await requestRuth({type:'hope-media',action:'video',clip});
+        if (result.error==='setup') {
+          if (turn===currentPreview) message.textContent='The owner needs to connect playback. The transcript is below.';
+          return;
+        }
+        link=result.link;
+      } else {
+        const response=await dropboxRequest('https://api.dropboxapi.com/2/files/get_temporary_link',
+          {'Content-Type':'application/json'},JSON.stringify({path}));
+        if (!response.ok) throw new Error();
+        ({link}=await response.json());
+      }
       if (turn!==currentPreview) return;
       if (!/^https:\/\/[a-z0-9.-]+\.dropboxusercontent\.com\//i.test(link)) throw new Error();
       el.src=link;
