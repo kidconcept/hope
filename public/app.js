@@ -14,9 +14,11 @@ const duration = seconds => {
   const minutes = seconds>=3600 ? Math.floor(seconds/3600)+':'+two(seconds/60) : Math.floor(seconds/60);
   return minutes+':'+two(seconds);
 };
-let active, display, token, currentPreview, objectUrl, mediaCheck;
+let active, display, currentPreview, objectUrl, mediaCheck;
+let mediaAuth, renewing;
 let videos;
-// Only sessionStorage holds Dropbox credentials. The device keeps one library.
+// The renewable Dropbox grant stays in this site's IndexedDB. Access tokens
+// stay in the tab. Neither is sent to Ruth or put in the offline shell.
 const shell = 'serviceWorker' in navigator
   ? navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(()=>true,()=>!!navigator.serviceWorker.controller)
   : Promise.resolve(false);
@@ -96,7 +98,7 @@ if (channel) channel.onmessage = event=>{
 async function signOut(notify=true) {
   if (signedOut) return;
   signedOut = true;
-  token = null;
+  mediaAuth = null;
   clearPlayer();
   byId('nameDialog').close();
   byId('workspace').hidden = true;
@@ -105,7 +107,8 @@ async function signOut(notify=true) {
   session.removeItem('hope-login');
   if (notify && channel) channel.postMessage('signout');
   try {
-    await clearLibrary();
+    // The initiating tab clears the shared database, including the grant.
+    if (notify) await clearLibrary();
     session.setItem('hope-closed','1');
     location.replace(location.pathname);
   } catch {
@@ -113,10 +116,56 @@ async function signOut(notify=true) {
   }
 }
 function expireSession() {
-  token = null;
+  mediaAuth = null;
   session.removeItem('hope-session');
   // A Dropbox session only controls access to media.
   updateSaved();
+}
+function setMediaAccess(data) {
+  const {account}=mediaAuth;
+  const access={token:data.access_token,account,until:Date.now()+1000*data.expires_in};
+  Object.assign(mediaAuth,access);
+  session.setItem('hope-session',JSON.stringify(access));
+}
+async function renewMediaAccess(auth) {
+  if (!auth.refreshToken) {
+    expireSession();
+    throw new Error('Dropbox sign-in required');
+  }
+  auth.token=null;
+  session.removeItem('hope-session');
+  const response=await fetch('https://api.dropboxapi.com/oauth2/token',{
+    method:'POST',cache:'no-store',
+    body:new URLSearchParams({client_id:appKey,grant_type:'refresh_token',refresh_token:auth.refreshToken})
+  });
+  const data=await response.json();
+  if (signedOut || mediaAuth!==auth) throw new Error('Dropbox disconnected');
+  if (!response.ok || !data.access_token) {
+    // A connection failure or rate limit must not discard a valid grant.
+    if (data.error==='invalid_grant') {
+      expireSession();
+      await write('metadata','dropbox',null);
+    }
+    throw new Error('Could not renew Dropbox access');
+  }
+  setMediaAccess(data);
+}
+// Renew on demand so a sleeping phone or a long script can resume at any time.
+async function dropboxRequest(url,headers,body) {
+  const auth=mediaAuth;
+  if (!auth || signedOut || !navigator.onLine) throw new Error('Dropbox unavailable');
+  const renew=()=>renewing ??= renewMediaAccess(auth).finally(()=>{renewing=null;});
+  const send=()=>{
+    if (signedOut || auth!==mediaAuth || !auth.token) throw new Error('Dropbox disconnected');
+    return fetch(url,{method:'POST',cache:'no-store',body,headers:{...headers,Authorization:'Bearer '+auth.token}});
+  };
+  if (!auth.token || auth.until<=Date.now()+(auth.refreshToken?60000:0)) await renew();
+  const used=auth.token;
+  const response=await send();
+  if (response.status!==401 || signedOut || auth!==mediaAuth) return response;
+  // A concurrent request may already have replaced the rejected token.
+  if (!auth.token || auth.token===used) await renew();
+  return send();
 }
 byId('videoLogin').onclick=byId('scriptLogin').onclick=()=>connect.click();
 byId('retryLibrary').onclick=()=>{session.removeItem('hope-closed');location.reload();};
@@ -129,7 +178,7 @@ function updateSaved() {
   if (!db || audioError) label.textContent = 'Offline storage unavailable';
   else if (count===total && canReopen && storedVersion) label.textContent = 'Available offline';
   else if (count===total) label.textContent = 'Audio saved';
-  else if (downloading) label.textContent = (filling && token && navigator.onLine ? 'Saving ' : 'Saved ')+count+'/'+total;
+  else if (downloading) label.textContent = (filling && mediaAuth && navigator.onLine ? 'Saving ' : 'Saved ')+count+'/'+total;
   else label.textContent = '';
 }
 let canReopen = false, storedVersion = false;
@@ -149,9 +198,8 @@ async function loadAudio(clip) {
     if (blob?.size) return blob;
     saved.delete(clip);
   }
-  if (!token || !navigator.onLine) throw new Error('Missing audio');
+  if (!mediaAuth || !navigator.onLine) throw new Error('Missing audio');
   const r = await download('/'+clip+'.m4a');
-  if (r.status===401) expireSession();
   if (!r.ok) throw new Error('Download failed');
   const file = await r.blob();
   if (!file.size || signedOut) throw new Error('No audio');
@@ -173,12 +221,13 @@ function prioritize(parts=[],index=0) {
   fillCache();
 }
 async function fillCache() {
-  if (filling || !db || !token || !navigator.onLine || audioError) return;
+  if (filling || !db || !mediaAuth || !navigator.onLine || audioError) return;
   filling = true;
   updateSaved();
-  while (queue.length && token && navigator.onLine && !audioError) {
+  while (queue.length && mediaAuth && navigator.onLine && !audioError) {
     const clip = queue.shift();
     if (!saved.has(clip)) await getAudio(clip).catch(()=>null);
+    if (!mediaAuth?.token) break;
   }
   filling = false;
   updateSaved();
@@ -196,7 +245,7 @@ connect.onclick = async () => {
   const code_challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
   session.setItem('hope-login',JSON.stringify({state, verifier, back:location.pathname+location.hash}));
   const params = new URLSearchParams({client_id:appKey,redirect_uri:redirect,response_type:'code',
-    code_challenge,code_challenge_method:'S256',state,scope:'files.content.read files.metadata.read',token_access_type:'online'});
+    code_challenge,code_challenge_method:'S256',state,scope:'files.content.read files.metadata.read',token_access_type:'offline'});
   location.assign('https://www.dropbox.com/oauth2/authorize?'+params);
 };
 async function finishMediaLogin() {
@@ -213,24 +262,37 @@ async function finishMediaLogin() {
       redirect_uri:redirect,code_verifier:req.verifier})});
   if (!response.ok) return;
   const data = await response.json();
-  session.setItem('hope-session',JSON.stringify({token:data.access_token,account:data.account_id,until:Date.now()+1000*data.expires_in}));
+  if (data.access_token && data.account_id) return data;
 }
 async function login() {
   if (session.getItem('hope-closed')) {
     byId('retryLibrary').textContent='Open Hope';
     return promptLogin('Offline files removed. Ruth sign-in is managed separately.');
   }
-  await finishMediaLogin().catch(()=>{}); // Media login never blocks the library.
-  const auth = JSON.parse(session.getItem('hope-session') || 'null');
-  if (auth?.token && auth.until>Date.now()) {
-    token = auth.token;
-    setTimeout(expireSession, Math.min(2147483647,auth.until-Date.now()));
-  }
+  const fresh=await finishMediaLogin().catch(()=>null);
   await openLibrary();
-  if (library?.account && auth?.account && library.account!==auth.account) {
+  if (signedOut) return;
+  const tab=JSON.parse(session.getItem('hope-session') || 'null');
+  const grant=fresh ? {account:fresh.account_id,refreshToken:fresh.refresh_token}
+    : await read('metadata','dropbox')?.catch(()=>null);
+  const account=grant?.account || tab?.account;
+  if (library?.account && account && library.account!==account) {
     if (channel) channel.postMessage('signout');
     await clearLibrary();
     videos=null;
+  }
+  if (signedOut) return;
+  if (fresh) {
+    mediaAuth=grant;
+    setMediaAccess(fresh);
+    await write('metadata','dropbox',grant.refreshToken ? {account,refreshToken:grant.refreshToken} : null);
+  } else {
+    if (grant?.refreshToken) mediaAuth=grant;
+    if (tab?.token && tab.account===account && tab.until>Date.now()) {
+      mediaAuth={...grant,...tab};
+      // Keep an existing pre-upgrade connection until its natural expiry.
+      if (!mediaAuth.refreshToken) setTimeout(expireSession, Math.min(2147483647,tab.until-Date.now()));
+    }
   }
   const cached=!!library;
   if (!cached) {
@@ -262,8 +324,7 @@ async function syncLibrary() {
     transcripts[id]=item.transcript;
   }
   const edits=new Map(records.filter(([id])=>id.startsWith('script_')));
-  const {account}=JSON.parse(session.getItem('hope-session') || '{}');
-  library={display:{script,previews,transcripts},edits,account:account || library?.account};
+  library={display:{script,previews,transcripts},edits,account:mediaAuth?.account || library?.account};
   scripts.clear();
   for (const [id,edit] of edits) scripts.set(id,edit);
   if (!await write('metadata','library',library)) audioError=true;
@@ -271,16 +332,13 @@ async function syncLibrary() {
 
 // This optional inventory only updates video badges. It never gates reading.
 async function refreshVideos() {
-  if (!token || !navigator.onLine) return;
+  if (!mediaAuth || !navigator.onLine) return;
   try {
     const available=new Set();
     let cursor;
     do {
-      const r=await fetch('https://api.dropboxapi.com/2/files/list_folder'+(cursor?'/continue':''),{
-        method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-        body:JSON.stringify(cursor?{cursor}:{path:''})
-      });
-      if (r.status===401) expireSession();
+      const r=await dropboxRequest('https://api.dropboxapi.com/2/files/list_folder'+(cursor?'/continue':''),
+        {'Content-Type':'application/json'},JSON.stringify(cursor?{cursor}:{path:''}));
       if (!r.ok || signedOut) return;
       const page=await r.json();
       for (const file of page.entries) {
@@ -293,8 +351,7 @@ async function refreshVideos() {
   } catch { /* Cached media remains playable. */ }
 }
 async function download(path) {
-  return fetch('https://content.dropboxapi.com/2/files/download',{method:'POST',cache:'no-store',
-    headers:{Authorization:'Bearer '+token,'Dropbox-API-Arg':JSON.stringify({path})}});
+  return dropboxRequest('https://content.dropboxapi.com/2/files/download',{'Dropbox-API-Arg':JSON.stringify({path})});
 }
 function clipName(clip) {
   const source = display.script.sources[clip];
@@ -721,8 +778,8 @@ function scriptPlayer(parts,total) {
     slot.failed=true;
     if (slot!==current) return;
     setPlaying(false);
-    byId('scriptLogin').hidden=!!token || !navigator.onLine;
-    now.textContent=!navigator.onLine ? 'Reconnect to load '+number(slot.part.clip) : !token ? 'Audio not saved on this device' : 'Audio unavailable · Tap play to retry';
+    byId('scriptLogin').hidden=!!mediaAuth || !navigator.onLine;
+    now.textContent=!navigator.onLine ? 'Reconnect to load '+number(slot.part.clip) : !mediaAuth ? 'Audio not saved on this device' : 'Audio unavailable · Tap play to retry';
     reset();
     updateSaved();
   }
@@ -867,15 +924,15 @@ async function loadMedia(clip) {
   connect.hidden=byId('videoLogin').hidden=true;
   byId('message').textContent='';
   media.hidden=sound.hidden=byId('still').hidden=byId('caption').hidden=true;
-  if (token) await mediaCheck;
+  if (mediaAuth) await mediaCheck;
   if (turn!==currentPreview) return;
-  const p={...preview(clip),video:!!token && navigator.onLine && hasVideo(clip)};
+  const p={...preview(clip),video:!!mediaAuth && navigator.onLine && hasVideo(clip)};
   const el = active = p.video ? media : sound;
   const caption=byId('caption'), still=byId('still'), message=byId('message');
   byId('meta').textContent = [p.note, p.credit && 'Camera by '+p.credit].filter(Boolean).join(' · ');
   media.hidden=!p.video;
   sound.hidden=still.hidden=caption.hidden=p.video;
-  if (!token && navigator.onLine) {
+  if (!mediaAuth && navigator.onLine) {
     if (!saved.has(clip)) {
       still.src=picture(clip);
       connect.hidden=false;
@@ -903,9 +960,8 @@ async function loadMedia(clip) {
     if (!/^interview_\d+$/.test(clip)) throw new Error();
     const path='/'+clip+'.mp4';
     if (p.video) {
-      const response=await fetch('https://api.dropboxapi.com/2/files/get_temporary_link',{method:'POST',
-        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({path})});
-      if (response.status===401) expireSession();
+      const response=await dropboxRequest('https://api.dropboxapi.com/2/files/get_temporary_link',
+        {'Content-Type':'application/json'},JSON.stringify({path}));
       if (!response.ok) throw new Error();
       const {link}=await response.json();
       if (turn!==currentPreview) return;
@@ -920,7 +976,7 @@ async function loadMedia(clip) {
     el.onerror=()=>{message.textContent='Playback unavailable. Reload the page to try again.';};
   } catch(e) {
     if (turn!==currentPreview) return;
-    if (!token && navigator.onLine) {
+    if (!mediaAuth && navigator.onLine) {
       message.textContent='';
       connect.hidden=false;
     } else message.textContent='Playback unavailable. The transcript is below.';
