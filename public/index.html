@@ -37,12 +37,13 @@
 <header>
   <a href="/interviews" class="brand" aria-label="Hope for Corals interviews"><svg aria-hidden="true" class="coral"><use href="#logo"/></svg><span id="film">Hope for Corals</span></a>
   <nav aria-label="Views" id="views"><a href="/interviews" id="galleryLink">Interviews</a><a href="/scripts" id="scriptLink">Scripts</a></nav>
+  <a id="syncLogin" hidden target="_blank" rel="noopener noreferrer" title="Sign in to Ruth to sync" aria-label="Sign in to Ruth to sync">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 6 0 0 1 9-5.7M15.5 15v-1.5a2.5 2.5 0 0 1 5 0V15"/><rect x="14" y="15" width="8" height="6" rx="1.5"/></svg>
+  </a>
   <button id="logout" title="Disconnect Dropbox and remove offline files" aria-label="Disconnect Dropbox and remove offline files"><svg><use href="#out"/></svg></button>
 </header>
-<div id="localOnly" hidden><span></span> <a target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a> <button id="retrySync">Retry</button></div>
 <div id="favoriteNotice" role="status" hidden>
   <span></span>
-  <a id="favoriteLogin" target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a>
   <button id="retryFavorites" hidden>Retry</button>
   <button id="dismissFavorites" aria-label="Dismiss"><svg aria-hidden="true"><use href="#x"/></svg></button>
 </div>

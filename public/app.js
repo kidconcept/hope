@@ -4,6 +4,7 @@ const appKey = 'dsjmyug89pkmker';
 const redirect = location.origin + '/';
 const session = sessionStorage;
 const connect = byId('connect');
+const syncLogin = byId('syncLogin');
 const media = byId('media'), sound = byId('sound');
 const b64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -186,7 +187,7 @@ function promptLogin(message,signin=false) {
   byId('notice').textContent=message;
   byId('libraryLogin').href=ruthOrigin+'/';
   byId('libraryLogin').hidden=!signin;
-  byId('retryLibrary').hidden=false;
+  byId('retryLibrary').hidden=signin;
   if (signin) window.addEventListener('focus',()=>location.reload(),{once:true});
 }
 connect.onclick = async () => {
@@ -231,34 +232,28 @@ async function login() {
     await clearLibrary();
     videos=null;
   }
-  const error=await syncLibrary();
-  if (!library) {
-    if (error==='signin') return promptLogin('Sign in to Ruth, then return to Hope.',true);
-    return promptLogin('Cannot reach the private library. Check your connection and retry.');
+  const cached=!!library;
+  if (!cached) {
+    const error=await syncLibrary();
+    if (error==='signin') return promptLogin('',true);
+    if (!library) return promptLogin('Cannot reach the private library. Check your connection and retry.');
   }
   display=library.display;
   mediaCheck=refreshVideos();
-  build();
+  build(cached);
   if (downloading && saved.size<display.script.sequence.length) prioritize();
 }
 
 // Ruth supplies the complete private catalog. Keep the matching cuts and
 // transcripts together so a lost connection cannot leave a partial update.
 async function syncLibrary() {
-  const banner=byId('localOnly'), link=banner.querySelector('a');
-  banner.hidden=true;
   if (!navigator.onLine) return 'offline';
   const {documents,error}=await requestRuth({type:'hope-library'});
   if (signedOut) return 'closed';
   const records=Object.entries(documents || {});
   const interviews=records.filter(([id])=>id.startsWith('interview_')).sort((a,b)=>a[1].position-b[1].position);
-  if (!documents?.film || !interviews.length) {
-    link.href=ruthOrigin+'/';
-    link.hidden=error!=='signin';
-    banner.querySelector('span').textContent=error==='signin' ? 'Sign in to Ruth for the latest interviews.' : 'Showing the last saved library.';
-    banner.hidden=!library;
-    return error || 'unavailable';
-  }
+  if (!documents?.film || !interviews.length) return error || 'unavailable';
+  syncLogin.hidden=true;
   const script={...documents.film,sources:{},sequence:[]}, previews={}, transcripts={};
   for (const [id,item] of interviews) {
     script.sequence.push(item.range);
@@ -314,6 +309,7 @@ const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 // The private collection crosses the same trusted bridge as names and favorites. Credentials stay on each site.
 const ruthOrigin = location.hostname==='hope.danvallentyne.com'
   ? 'https://ruth.danvallentyne.com' : 'https://ruth.olas.cc';
+syncLogin.href=ruthOrigin+'/';
 const versionLabel = id => 'Version '+Number(id.slice(7));
 const scriptName = id => titles[id] || scripts.get(id)?.title || versionLabel(id);
 const optionLabel = id => id==='favorites' ? 'Favorites ('+favorites.size+')'
@@ -323,13 +319,17 @@ function requestRuth(message) {
   return new Promise(resolve=>{
     const frame=document.createElement('iframe');
     const pipe=new MessageChannel();
+    const offline=()=>finish({error:'offline'});
     const finish=response=>{
       clearTimeout(timer);
+      window.removeEventListener('offline',offline);
       pipe.port1.close();
       frame.remove();
+      if (response.error==='signin') syncLogin.hidden=false;
       resolve(response);
     };
     const timer=setTimeout(()=>finish({error:'unavailable'}),message.type==='hope-library'?30000:12000);
+    window.addEventListener('offline',offline);
     pipe.port1.onmessage=e=>finish(e.data);
     frame.hidden=true;
     frame.src=ruthOrigin+'/hope-titles';
@@ -391,8 +391,7 @@ function setupRename(versions) {
       dialog.close();
     } else {
       link.hidden=result.error!=='signin';
-      message.textContent=link.hidden ? 'Could not save in Ruth. Try again.' :
-        'Sign in to Ruth, then return here and tap Save.';
+      message.textContent=link.hidden ? 'Could not save in Ruth. Try again.' : 'Name not saved.';
     }
   };
   return refreshNames;
@@ -435,12 +434,11 @@ function refreshFavorites(changed) {
 }
 function favoriteNotice(error) {
   const notice=byId('favoriteNotice');
-  notice.hidden=!error || (!pendingFavorites.size && !viewingFavorites());
-  byId('favoriteLogin').hidden=error!=='signin';
+  notice.hidden=!error || error==='signin' || !pendingFavorites.size;
+  if (notice.hidden) return;
   byId('retryFavorites').hidden=error==='offline';
   notice.querySelector('span').textContent=error==='offline'
-    ? 'Reconnect to sync favorites with Ruth.'
-    : error==='signin' ? 'Sign in to sync favorites.' : 'Could not sync favorites with Ruth.';
+    ? 'Favorites will sync when you reconnect.' : 'Could not sync favorites with Ruth.';
 }
 // Only send the latest choice per passage. A tap during a request stays queued.
 async function syncFavorites() {
@@ -499,19 +497,14 @@ function showVersion(id) {
     status.textContent = 'Could not open this script. Reconnect and reload to try again.';
   }
 }
-function build() {
+function build(cached) {
   const versions = byId('versions');
   const orderedIds=()=>[...scripts.keys()].sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
   let ids=orderedIds();
   for (const id of ids) versions.add(new Option(optionLabel(id),id));
   versions.add(new Option(optionLabel('favorites'),'favorites'));
-  byId('favoriteLogin').href=ruthOrigin+'/';
   byId('retryFavorites').onclick=syncFavorites;
   byId('dismissFavorites').onclick=()=>{byId('favoriteNotice').hidden=true;};
-  window.addEventListener('online',syncFavorites);
-  window.addEventListener('focus',()=>{
-    if (pendingFavorites.size || viewingFavorites()) syncFavorites();
-  });
   const refreshNames=setupRename(versions);
   versions.hidden = !ids.length;
   byId('emptyScripts').hidden = !!ids.length;
@@ -613,36 +606,54 @@ function build() {
   byId('gate').hidden=true;
   byId('workspace').hidden=false;
   byId('logout').onclick=()=>signOut();
-  let refreshing=false;
+  let refreshing=false, refreshAgain=false, retryOnFocus=false;
   async function refresh() {
-    if (refreshing || signedOut || !navigator.onLine) return;
+    if (signedOut || !navigator.onLine) return;
+    if (refreshing) { refreshAgain=true; return; }
     refreshing=true;
     try {
-      mediaCheck=refreshVideos();
-      mediaCheck.then(updateBadges);
-      if (await syncLibrary()) return;
+      retryOnFocus=!!(await syncLibrary());
+      if (retryOnFocus || signedOut) return;
+      const oldCount=display.script.sequence.length;
       display=library.display;
-      renderGallery();
-      ids=orderedIds();
+      // Published interviews and edits are immutable. Leave the current
+      // reader and player in place while adding new items to the library.
+      if (oldCount!==display.script.sequence.length) renderGallery();
       const previous=versions.value;
-      versions.replaceChildren();
-      for (const id of [...ids,'favorites']) versions.add(new Option(optionLabel(id),id));
-      if (previous) versions.value=previous;
+      ids=orderedIds();
+      if (versions.length!==ids.length+1) {
+        versions.replaceChildren();
+        for (const id of [...ids,'favorites']) versions.add(new Option(optionLabel(id),id));
+        if (previous) versions.value=previous;
+      }
       versions.hidden=!ids.length;
       byId('emptyScripts').hidden=!!ids.length;
+      const target=location.pathname.match(/^\/interviews\/(\d+)\/?$/);
+      if (!byId('gallery').hidden && target && display.script.sources['interview_'+target[1]]) route();
       if (!byId('scripts').hidden) {
         if (!player && !viewingFavorites()) route();
         refreshNames();
       }
+      syncFavorites();
       if (downloading) prioritize();
       updateSaved();
-    } finally { refreshing=false; }
+    } finally {
+      refreshing=false;
+      if (refreshAgain) { refreshAgain=false; refresh(); }
+    }
   }
-  byId('retrySync').onclick=refresh;
-  window.addEventListener('online',refresh);
-  window.addEventListener('focus',()=>{if (!byId('localOnly').hidden) refresh();});
+  window.addEventListener('online',()=>{
+    mediaCheck=refreshVideos();
+    mediaCheck.then(updateBadges);
+    refresh();
+  });
+  window.addEventListener('focus',()=>{
+    if (!syncLogin.hidden || retryOnFocus) refresh();
+    else if (pendingFavorites.size || viewingFavorites()) syncFavorites();
+  });
   route();
-  if (!viewingFavorites()) syncFavorites();
+  if (cached) refresh();
+  else if (!viewingFavorites()) syncFavorites();
 }
 function subtitles(clip) {
   const result=[];
