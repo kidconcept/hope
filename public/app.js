@@ -42,7 +42,7 @@ async function openLibrary() {
     if (library) {
       titles = await read('metadata','titles') || {};
       const state = await read('metadata','favorites');
-      if (state) ({favorites,pendingFavorites}=state);
+      if (state) ({favorites,pendingFavorites,lastSync=0}=state);
       saved = new Set(await read('audio'));
       downloading = !!(await read('metadata','started'));
       videos = await read('metadata','videos');
@@ -99,6 +99,8 @@ if (channel) channel.onmessage = event=>{
 async function signOut(notify=true) {
   if (signedOut) return;
   signedOut = true;
+  disconnectRuth();
+  syncDialog.close();
   clearTimeout(favoriteRetry);
   mediaAuth = null;
   clearPlayer();
@@ -317,7 +319,8 @@ async function syncLibrary() {
   const records=Object.entries(documents || {});
   const interviews=records.filter(([id])=>id.startsWith('interview_')).sort((a,b)=>a[1].position-b[1].position);
   if (!documents?.film || !interviews.length) return error || 'unavailable';
-  syncLogin.hidden=true;
+  needsLogin=false;
+  updateSyncStatus();
   const script={...documents.film,sources:{},sequence:[]}, previews={}, transcripts={};
   for (const [id,item] of interviews) {
     script.sequence.push(item.range);
@@ -368,32 +371,91 @@ const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 // The private collection crosses the same trusted bridge as names and favorites. Credentials stay on each site.
 const ruthOrigin = location.hostname==='hope.danvallentyne.com'
   ? 'https://ruth.danvallentyne.com' : 'https://ruth.olas.cc';
-syncLogin.href=ruthOrigin+'/';
+byId('ruthSignIn').href=ruthOrigin+'/';
+let connection, needsLogin=false, syncFailures=0, syncIssue='', lastSync=0, localError=false;
+const syncDialog=byId('syncDialog');
+function updateSyncStatus() {
+  const state=!navigator.onLine ? 'offline' : needsLogin ? 'signin'
+    : syncFailures>=2 || localError ? 'error' : '';
+  syncLogin.hidden=!state;
+  syncLogin.dataset.state=state;
+  syncLogin.title=state==='offline' ? 'Favorites offline' : state==='signin' ? 'Sign in to sync favorites' : 'Favorites sync problem';
+  syncLogin.setAttribute('aria-label',syncLogin.title);
+  byId('loginIcon').toggleAttribute('hidden',state!=='signin');
+  byId('cloudIcon').toggleAttribute('hidden',state==='signin');
+  byId('cloudAlert').toggleAttribute('hidden',state!=='error');
+  byId('ruthSignIn').hidden=state!=='signin';
+  byId('syncRetry').disabled=!navigator.onLine || sendingFavorites;
+  byId('syncCount').textContent=pendingFavorites.size;
+  byId('syncTime').textContent=lastSync ? new Date(lastSync).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}) : 'No sync confirmed';
+  byId('syncIssue').textContent=localError ? 'This browser could not save favorites locally.'
+    : state==='offline' ? 'Offline. Changes will sync when you reconnect.'
+    : needsLogin ? 'Ruth needs you to sign in.'
+    : sendingFavorites ? 'Syncing…' : syncIssue || (pendingFavorites.size ? 'Waiting to sync.' : 'Favorites synced.');
+}
+syncLogin.onclick=()=>{updateSyncStatus();syncDialog.showModal();};
+byId('closeSync').onclick=()=>syncDialog.close();
+byId('syncRetry').onclick=()=>{disconnectRuth();syncFavorites();};
+byId('ruthSignIn').onclick=()=>syncDialog.close();
+window.addEventListener('offline',()=>{disconnectRuth();updateSyncStatus();});
+window.addEventListener('online',updateSyncStatus);
+
+// Share the small Ruth page. Each request has its own private response port.
+function disconnectRuth(link=connection) {
+  if (!link || connection!==link) return;
+  connection=null;
+  link.frame.remove();
+  for (const cancel of link.pending) cancel();
+}
+function ruthConnection() {
+  if (connection) return connection;
+  const frame=document.createElement('iframe');
+  const link=connection={frame,loaded:false,pending:new Set()};
+  frame.hidden=true;
+  frame.src=ruthOrigin+'/hope-titles';
+  frame.onload=()=>{link.loaded=true;};
+  document.body.append(frame);
+  return link;
+}
 const versionLabel = id => 'Version '+Number(id.slice(7));
 const scriptName = id => titles[id] || scripts.get(id)?.title || versionLabel(id);
 const optionLabel = id => id==='favorites' ? 'Favorites ('+favorites.size+')'
   : scriptName(id)===versionLabel(id) ? versionLabel(id) : versionLabel(id)+' · '+scriptName(id);
 const requestTitles = (id,title) => requestRuth({type:'hope-titles',id,title});
 function requestRuth(message) {
+  if (!navigator.onLine || signedOut) return Promise.resolve({error:'offline'});
+  const link=ruthConnection();
   return new Promise(resolve=>{
-    const frame=document.createElement('iframe');
     const pipe=new MessageChannel();
-    const offline=()=>finish({error:'offline'});
+    let stage='loading';
+    const cancel=()=>finish({error:navigator.onLine?'unavailable':'offline',stage});
     const finish=response=>{
       clearTimeout(timer);
-      window.removeEventListener('offline',offline);
+      link.pending.delete(cancel);
+      link.frame.removeEventListener('load',send);
       pipe.port1.close();
-      frame.remove();
-      if (response.error==='signin') syncLogin.hidden=false;
+      if (response.error==='signin') {
+        needsLogin=true;
+        updateSyncStatus();
+      }
       resolve(response);
     };
-    const timer=setTimeout(()=>finish({error:'unavailable'}),message.type==='hope-titles'?12000:30000);
-    window.addEventListener('offline',offline);
-    pipe.port1.onmessage=e=>finish(e.data);
-    frame.hidden=true;
-    frame.src=ruthOrigin+'/hope-titles';
-    frame.onload=()=>frame.contentWindow.postMessage(message,ruthOrigin,[pipe.port2]);
-    document.body.append(frame);
+    const send=()=>{
+      stage='connection';
+      link.frame.contentWindow.postMessage({...message,progress:true},ruthOrigin,[pipe.port2]);
+    };
+    const timer=setTimeout(()=>{
+      cancel();
+      // A slow library download need not interrupt a working favorites connection.
+      if (stage!=='database' || message.type==='hope-favorites') disconnectRuth(link);
+    },message.type==='hope-library'?30000:12000);
+    link.pending.add(cancel);
+    pipe.port1.onmessage=e=>{
+      if (e.data.stage) stage=e.data.stage;
+      else finish({...e.data,stage});
+    };
+    if (link.loaded) send();
+    else link.frame.addEventListener('load',send,{once:true});
   });
 }
 function applyTitles(names) {
@@ -471,56 +533,67 @@ function favoriteButton(range,time) {
   button.setAttribute('aria-label','Favorite paragraph at '+clock(time));
   button.innerHTML='<svg aria-hidden="true"><use href="#heart"/></svg>';
   paintHeart(button);
-  button.onclick=e=>{
+  button.onclick=async e=>{
     e.stopPropagation();
     const key=button.dataset.favorite, saved=!favorites.has(key);
     if (saved) favorites.set(key,range);
     else favorites.delete(key);
     pendingFavorites.set(key,{...range,saved});
-    refreshFavorites(true);
+    await refreshFavorites(true);
     syncFavorites();
   };
   return button;
 }
-function refreshFavorites(changed) {
-  write('metadata','favorites',{favorites,pendingFavorites});
+async function refreshFavorites(changed) {
+  const savedLocally=write('metadata','favorites',{favorites,pendingFavorites,lastSync});
   document.querySelectorAll('.heart').forEach(paintHeart);
   byId('versions').querySelector('[value="favorites"]').textContent=optionLabel('favorites');
   if (changed && viewingFavorites()) {
     clearPlayer();
     showVersion('favorites');
   }
-}
-function favoriteNotice(error) {
-  const notice=byId('favoriteNotice');
-  notice.hidden=!error || error==='signin' || !pendingFavorites.size;
-  if (notice.hidden) return;
-  byId('retryFavorites').hidden=error==='offline';
-  notice.querySelector('span').textContent=error==='offline'
-    ? 'Favorites will sync when you reconnect.'
-    : error==='unavailable' ? 'Favorites pending. Retrying automatically…' : 'Could not sync favorites with Ruth.';
+  localError=!await savedLocally;
+  updateSyncStatus();
 }
 // Only send the latest choice per passage. A tap during a request stays queued.
 async function syncFavorites() {
   if (sendingFavorites || signedOut) return;
   clearTimeout(favoriteRetry);
   sendingFavorites=true;
+  updateSyncStatus();
   try {
     do {
-      if (!navigator.onLine) return favoriteNotice('offline');
+      if (!navigator.onLine) return;
       const change=pendingFavorites.values().next().value;
       const result=await requestRuth({type:'hope-favorites',change});
       if (signedOut) return;
-      if (!Array.isArray(result.favorites)) {
-        const error=result.error || 'unavailable';
-        // Reopen the connection and send the latest choice, even if the tap
-        // happened during a previous request or while Ruth was loading.
-        if (error==='unavailable' && pendingFavorites.size) {
+      const rows=result.favorites;
+      // An acknowledged save must also be present in the returned list.
+      const confirmed=Array.isArray(rows) && (!change ||
+        rows.some(row=>favoriteKey(row)===favoriteKey(change))===change.saved);
+      if (!confirmed) {
+        if (result.error==='offline' || result.error==='signin') return;
+        syncFailures++;
+        const problems={
+          loading:'The Ruth sync page did not load.',
+          connection:'The Ruth sync page did not answer.',
+          session:'The Ruth session check did not finish.',
+          database:'Ruth did not confirm the favorites request.'
+        };
+        syncIssue=Array.isArray(rows) ? 'Ruth did not confirm the latest change.'
+          : result.error==='invalid' ? 'Ruth rejected the passage range.'
+          : problems[result.stage] || 'Ruth did not return the favorites list.';
+        if (result.code) syncIssue+=' ('+result.code+')';
+        if (pendingFavorites.size || syncFailures<2) {
           favoriteRetry=setTimeout(syncFavorites,retryDelay);
           retryDelay=Math.min(60000,retryDelay*2);
         }
-        return favoriteNotice(error);
+        return;
       }
+      needsLogin=false;
+      syncIssue='';
+      syncFailures=0;
+      lastSync=Date.now();
       retryDelay=2000;
       if (change && pendingFavorites.get(favoriteKey(change))===change) {
         pendingFavorites.delete(favoriteKey(change));
@@ -537,10 +610,9 @@ async function syncFavorites() {
       }
       const changed=[...updated.keys()].join()!==[...favorites.keys()].join();
       favorites=updated;
-      refreshFavorites(changed);
-      favoriteNotice(null);
+      await refreshFavorites(changed);
     } while (pendingFavorites.size);
-  } finally { sendingFavorites=false; }
+  } finally { sendingFavorites=false; updateSyncStatus(); }
 }
 
 // Each private script_NN record contains a title and an ordered sequence of
@@ -574,8 +646,6 @@ function build(cached) {
   let ids=orderedIds();
   for (const id of ids) versions.add(new Option(optionLabel(id),id));
   versions.add(new Option(optionLabel('favorites'),'favorites'));
-  byId('retryFavorites').onclick=syncFavorites;
-  byId('dismissFavorites').onclick=()=>{byId('favoriteNotice').hidden=true;};
   const refreshNames=setupRename(versions);
   versions.hidden = !ids.length;
   byId('emptyScripts').hidden = !!ids.length;
@@ -660,7 +730,6 @@ function build(cached) {
       if (entering) refreshNames();
       if (viewingFavorites()) syncFavorites();
     }
-    if (!viewingFavorites() && !pendingFavorites.size) favoriteNotice(null);
   }
   document.addEventListener('click',e=>{
     const a=e.target.closest('a[href]');
@@ -676,6 +745,7 @@ function build(cached) {
   window.onpopstate=route;
   byId('gate').hidden=true;
   byId('workspace').hidden=false;
+  updateSyncStatus();
   byId('logout').onclick=()=>signOut();
   let refreshing=false, refreshAgain=false, retryOnFocus=false;
   async function refresh() {
@@ -721,7 +791,8 @@ function build(cached) {
     refresh();
   });
   window.addEventListener('focus',()=>{
-    if (!syncLogin.hidden || retryOnFocus) refresh();
+    if (needsLogin) disconnectRuth();
+    if (needsLogin || retryOnFocus) refresh();
     else if (pendingFavorites.size || viewingFavorites()) syncFavorites();
   });
   route();

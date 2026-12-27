@@ -18,6 +18,14 @@ a:focus-visible,input:focus-visible{outline:2px solid #e57856;outline-offset:3px
 #views a[aria-current]{border-color:#ff997a;color:white}
 #syncLogin{display:grid;place-items:center;flex:0 0 44px;height:44px;color:#ffad90}
 #syncLogin svg{width:23px;height:23px}
+#syncLogin[data-state="offline"]{color:#c1cdcb}
+#syncLogin[data-state="error"]{color:#ffbd4a}
+#syncDialog h2{font:26px Georgia,serif;margin:0 0 12px}
+#syncIssue{font-size:15px;overflow-wrap:anywhere}
+#syncDialog dl{display:grid;grid-template-columns:auto 1fr;gap:8px;font-size:14px;margin:20px 0}
+#syncDialog dt{color:#526964}
+#syncDialog dd{margin:0;text-align:right}
+#syncRetry,#ruthSignIn{padding:11px 18px;color:white;background:var(--teal);border-radius:9px;font-weight:650}
 #logout{margin-right:-10px}
 #gallery,#scripts{margin:var(--bar) auto 0;max-width:1470px;padding:clamp(28px,4vw,52px) var(--gutter) 60px}
 #scripts{max-width:calc(var(--reading) + 2 * var(--gutter))}
@@ -27,8 +35,8 @@ a:focus-visible,input:focus-visible{outline:2px solid #e57856;outline-offset:3px
 #versions,#scriptName{font:inherit;color:var(--ink);background:#fff;border:1px solid #c2d1cb;border-radius:10px;padding:10px;min-height:44px;min-width:0;width:100%;text-overflow:ellipsis}
 #rename{flex:none}
 #rename,.nameActions button{font-size:15px;font-weight:650;color:var(--teal)}
-#nameDialog{color:var(--ink);background:var(--paper);border:0;padding:23px;border-radius:14px;width:min(91%,395px)}
-#nameDialog::backdrop{background:#071f2270}
+#nameDialog,#syncDialog{color:var(--ink);background:var(--paper);border:0;padding:23px;border-radius:14px;width:min(91%,395px)}
+#nameDialog::backdrop,#syncDialog::backdrop{background:#071f2270}
 #nameLabel{font:26px Georgia,serif;display:block;margin-bottom:14px}
 #nameMessage:not(:empty){margin-top:10px;font-size:14px}
 .nameActions{margin-top:18px;justify-content:flex-end;gap:20px}
@@ -116,8 +124,5 @@ p[data-start-word]{position:relative;padding-right:40px;min-height:36px}
 .heart[aria-pressed=true]{color:#cb4c40}
 .heart[aria-pressed=true] svg{fill:#e86957}
 .heart.pending svg{stroke-dasharray:3 2}
-#favoriteNotice{position:fixed;bottom:calc(12px + var(--pad));left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:12px;width:min(95%,470px);padding:6px 4px 6px 16px;background:#123d40;color:white;border-radius:12px;font-size:14px}
-#favoriteNotice span{flex:1}
-#retryFavorites{color:#ffb49f;font-weight:650;text-decoration:underline}
 #documentary section:not([data-passage]){cursor:default}
 @media(max-width:380px){.playerInfo{font-size:12px}.transport{gap:7px}}
