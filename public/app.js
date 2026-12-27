@@ -28,7 +28,7 @@ connect.onclick = async () => {
   const code_challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
   session.setItem('hope-login',JSON.stringify({state, verifier, back:location.pathname+location.hash}));
   const params = new URLSearchParams({client_id:appKey,redirect_uri:redirect,response_type:'code',
-    code_challenge,code_challenge_method:'S256',state,scope:'files.content.read',token_access_type:'online'});
+    code_challenge,code_challenge_method:'S256',state,scope:'files.content.read files.metadata.read',token_access_type:'online'});
   location.assign('https://www.dropbox.com/oauth2/authorize?'+params);
 };
 async function login() {
@@ -52,7 +52,7 @@ async function login() {
   if (!auth || !auth.token || !(auth.until>Date.now())) return promptLogin('Private access for the production team.');
   token = auth.token;
   setTimeout(signOut, Math.min(2147483647,auth.until-Date.now()));
-  const res = await download('/clips.json');
+  const [res, videos] = await Promise.all([download('/clips.json'), availableVideos().catch(()=>null)]);
   if (res.status===401) return signOut();
   if (res.status===409) {
     session.removeItem('hope-session');
@@ -61,7 +61,29 @@ async function login() {
   if (!res.ok) throw new Error('Collection unavailable');
   display = await res.json();
   if (!display?.script?.sequence?.length) throw new Error('Invalid collection');
+  if (videos) {
+    for (const [clip,p] of Object.entries(display.previews)) p.video = videos.has(clip+'.mp4');
+  }
   build();
+}
+// Only finished uploads appear in the private app folder. Retain the existing
+// audio previews until each interview has its own MP4.
+async function availableVideos() {
+  const files = new Set();
+  let cursor;
+  do {
+    const r = await fetch('https://api.dropboxapi.com/2/files/list_folder'+(cursor?'/continue':''),{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify(cursor?{cursor}:{path:''})
+    });
+    if (!r.ok) return null;
+    const page = await r.json();
+    for (const file of page.entries) {
+      if (file['.tag']==='file' && file.size>0 && file.name.endsWith('.mp4')) files.add(file.name);
+    }
+    cursor = page.has_more && page.cursor;
+  } while (cursor);
+  return files;
 }
 async function download(path) {
   return fetch('https://content.dropboxapi.com/2/files/download',{method:'POST',cache:'no-store',
