@@ -110,7 +110,8 @@ video{display:block;width:100%;height:100%;object-fit:contain}
 .transcriptHead .read{gap:7px}
 .transcriptHead .read svg{width:18px;height:18px}
 p[data-start-word]{position:relative;padding-right:40px;min-height:36px}
-.heart{position:absolute;top:-6px;right:-7px;width:44px;height:44px;border-radius:50%;color:#607875;touch-action:manipulation}
+#lines p[data-start-word]{cursor:pointer}
+.heart{position:absolute;top:-6px;right:calc(0px - var(--gutter));width:calc(40px + var(--gutter));height:calc(100% + 12px);align-items:flex-start;justify-content:flex-start;padding:11px 0 0 15px;border-radius:6px;color:#607875;touch-action:manipulation}
 .heart svg{width:21px;height:21px;stroke-width:1.8}
 .heart[aria-pressed=true]{color:#cb4c40}
 .heart[aria-pressed=true] svg{fill:#e86957}

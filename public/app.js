@@ -821,7 +821,7 @@ function scriptPlayer(parts,total) {
       selected=part;
       part?.section.classList.add('current');
     }
-    const active=part?.paragraphs.findLast(p=>p.start<=time)?.node ?? part?.paragraphs[0]?.node;
+    const active=part?.paragraphs.findLast(p=>p.start<=time+.0001)?.node ?? part?.paragraphs[0]?.node;
     if (paragraph===active) return;
     paragraph?.removeAttribute('aria-current');
     paragraph=active;
@@ -964,7 +964,11 @@ function scriptPlayer(parts,total) {
   output.onclick=e=>{
     if (e.target.closest('a') || !getSelection().isCollapsed) return;
     const section=e.target.closest('[data-passage]');
-    if (section) jump(parts[+section.dataset.passage].offset,true);
+    if (!section) return;
+    const part=parts[+section.dataset.passage];
+    const node=e.target.closest('p');
+    const paragraph=part.paragraphs.find(p=>p.node===node);
+    jump(part.offset+(paragraph ? paragraph.start-part.start : 0),true);
   };
   displayTime(0);
   setPlaying(false);
@@ -987,7 +991,7 @@ function clearPlayer() {
   currentPreview = null;
   if (active) {
     active.pause();
-    active.ontimeupdate = active.onerror = active.onloadedmetadata = null;
+    active.ontimeupdate = active.onerror = active.onplaying = active.onloadedmetadata = null;
     active.removeAttribute('src');
     active.load();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -996,6 +1000,20 @@ function clearPlayer() {
   }
   byId('caption').textContent='';
   byId('still').removeAttribute('src');
+}
+function playInterviewAt(time) {
+  const turn=currentPreview, el=active;
+  if (!turn) return;
+  if (!el?.hasAttribute('src')) {
+    turn.pendingTime=time;
+    return;
+  }
+  el.currentTime=time;
+  el.play().catch(error=>{
+    if (turn!==currentPreview || error.name!=='NotAllowedError') return;
+    byId('message').textContent='Tap play to start the paragraph.';
+    el.onplaying=()=>{byId('message').textContent='';};
+  });
 }
 async function loadMedia(clip) {
   const turn=currentPreview={};
@@ -1052,6 +1070,7 @@ async function loadMedia(clip) {
     }
     message.textContent='';
     el.onerror=()=>{message.textContent='Playback unavailable. Reload the page to try again.';};
+    if (turn.pendingTime!=null) playInterviewAt(turn.pendingTime);
   } catch(e) {
     if (turn!==currentPreview) return;
     if (!mediaAuth && navigator.onLine) {

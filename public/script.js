@@ -136,7 +136,10 @@ function renderTranscript(part,transcripts,source,wordIndex) {
 
   byId('clear').onclick = clearWord;
   lines.onclick = e => {
-    if (getSelection().isCollapsed) inspect(e.target.closest('[data-word]'));
+    if (!getSelection().isCollapsed) return;
+    const paragraph = e.target.closest('p[data-start-word]');
+    if (paragraph) playInterviewAt(words[paragraph.dataset.startWord].start);
+    inspect(e.target.closest('[data-word]'));
   };
   lines.onkeydown = e => {
     if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
