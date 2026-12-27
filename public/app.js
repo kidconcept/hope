@@ -10,10 +10,155 @@ const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const norm = str => str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const duration = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 let active, display, token, currentPreview, objectUrl;
-function signOut() {
+// Only sessionStorage holds Dropbox credentials. The device keeps one library.
+const shell = 'serviceWorker' in navigator
+  ? navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(()=>true,()=>!!navigator.serviceWorker.controller)
+  : Promise.resolve(false);
+const stores = ['metadata','scripts','audio'];
+let db, signedOut = false, library, audioError = false, saved = new Set();
+const scripts = new Map(), pendingAudio = new Map();
+let queue = [], filling = false, downloading = false;
+
+async function openLibrary() {
+  try {
+    db = await new Promise((resolve,reject)=>{
+      const request = indexedDB.open('hope',1);
+      request.onupgradeneeded = ()=>stores.forEach(name=>request.result.createObjectStore(name));
+      request.onsuccess = ()=>resolve(request.result);
+      request.onerror = ()=>reject(request.error);
+    });
+    library = await read('metadata','library');
+    if (library) {
+      saved = new Set(await read('audio'));
+      downloading = !!(await read('metadata','started'));
+      for (const id of await read('scripts')) scripts.set(id,await read('scripts',id));
+    }
+  } catch { db = null; }
+}
+function read(store,key) {
+  if (!db) return;
+  return new Promise((resolve,reject)=>{
+    const table = db.transaction(store).objectStore(store);
+    const request = key===undefined ? table.getAllKeys() : table.get(key);
+    request.onsuccess = ()=>resolve(request.result);
+    request.onerror = ()=>reject(request.error);
+  });
+}
+async function write(store,key,value) {
+  if (!db || signedOut) return false;
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx = db.transaction(store,'readwrite');
+      tx.oncomplete = resolve;
+      tx.onabort = ()=>reject(tx.error);
+      tx.objectStore(store).put(value,key);
+    });
+    return true;
+  } catch { return false; }
+}
+async function clearLibrary() {
+  saved.clear();
+  scripts.clear();
+  library = null;
+  downloading = false;
+  if (!db) return;
+  await new Promise((resolve,reject)=>{
+    const tx = db.transaction(stores,'readwrite');
+    for (const store of stores) tx.objectStore(store).clear();
+    tx.oncomplete = resolve;
+    tx.onabort = ()=>reject(tx.error);
+  });
+}
+const channel = typeof BroadcastChannel === 'function' && new BroadcastChannel('hope-session');
+if (channel) channel.onmessage = event=>{
+  if (event.data==='signout') signOut(false);
+};
+async function signOut(notify=true) {
+  if (signedOut) return;
+  signedOut = true;
+  token = null;
+  clearPlayer();
+  byId('workspace').hidden = true;
+  byId('gate').hidden = false;
   session.removeItem('hope-session');
   session.removeItem('hope-login');
-  location.replace(location.pathname);
+  if (notify && channel) channel.postMessage('signout');
+  try {
+    await clearLibrary();
+    location.replace(location.pathname);
+  } catch {
+    byId('notice').textContent = 'Could not remove offline files. Clear site data in your browser.';
+  }
+}
+function expireSession() {
+  token = null;
+  session.removeItem('hope-session');
+  byId('localOnly').hidden = false;
+  updateSaved();
+}
+byId('reconnect').onclick = ()=>connect.click();
+
+function updateSaved() {
+  if (!display) return;
+  const label = byId('saved');
+  const count = display.script.sequence.filter(p=>saved.has(p.clip)).length;
+  const total = display.script.sequence.length;
+  if (!db || audioError) label.textContent = 'Offline storage unavailable';
+  else if (count===total && canReopen && storedVersion) label.textContent = 'Available offline';
+  else if (count===total) label.textContent = 'Audio saved';
+  else if (downloading) label.textContent = (filling && token && navigator.onLine ? 'Saving ' : 'Saved ')+count+'/'+total;
+  else label.textContent = '';
+}
+let canReopen = false, storedVersion = false;
+shell.then(ok=>{canReopen=ok;updateSaved();});
+
+// One request per interview, even when the player catches up to the download queue.
+function getAudio(clip) {
+  if (pendingAudio.has(clip)) return pendingAudio.get(clip);
+  const promise = loadAudio(clip).finally(()=>pendingAudio.delete(clip));
+  pendingAudio.set(clip,promise);
+  return promise;
+}
+async function loadAudio(clip) {
+  if (!/^interview_\d+$/.test(clip)) throw new Error('Invalid interview');
+  if (saved.has(clip)) {
+    const blob = await read('audio',clip).catch(()=>null);
+    if (blob?.size) return blob;
+    saved.delete(clip);
+  }
+  if (!token || !navigator.onLine) throw new Error('Missing audio');
+  const r = await download('/'+clip+'.m4a');
+  if (r.status===401) expireSession();
+  if (!r.ok) throw new Error('Download failed');
+  const file = await r.blob();
+  if (!file.size || signedOut) throw new Error('No audio');
+  const audio = file.slice(0,file.size,'audio/mp4');
+  if (downloading && db) {
+    if (await write('audio',clip,audio)) saved.add(clip);
+    else audioError = true;
+    updateSaved();
+  }
+  return audio;
+}
+function prioritize(parts=[],index=0) {
+  if (!downloading) {
+    downloading = true;
+    write('metadata','started',true);
+  }
+  queue = [...new Set([...parts.slice(index), ...display.script.sequence].map(p=>p.clip))]
+    .filter(clip=>!saved.has(clip));
+  fillCache();
+}
+async function fillCache() {
+  if (filling || !db || !token || !navigator.onLine || audioError) return;
+  filling = true;
+  updateSaved();
+  while (queue.length && token && navigator.onLine && !audioError) {
+    const clip = queue.shift();
+    if (!saved.has(clip)) await getAudio(clip).catch(()=>null);
+  }
+  filling = false;
+  updateSaved();
 }
 function promptLogin(message) {
   byId('notice').textContent = message;
@@ -43,26 +188,67 @@ async function login() {
         redirect_uri:redirect,code_verifier:req.verifier})});
     if (!response.ok) return promptLogin('Dropbox could not complete sign-in. Please try again.');
     const data = await response.json();
-    session.setItem('hope-session',JSON.stringify({token:data.access_token, until:Date.now()+1000*data.expires_in}));
+    session.setItem('hope-session',JSON.stringify({token:data.access_token, account:data.account_id, until:Date.now()+1000*data.expires_in}));
     if (/^\/(?:(?:gallery|interviews(?:\/\d+)?|scripts?)\/?)?(?:#(?:interview_\d+(?::\d+)?|script_\d+|word-\d+))?$/.test(req.back)) history.replaceState(null,'',req.back);
   }
   const auth = JSON.parse(session.getItem('hope-session') || 'null');
-  if (!auth || !auth.token || !(auth.until>Date.now())) return promptLogin('Private access for the production team.');
-  token = auth.token;
-  setTimeout(signOut, Math.min(2147483647,auth.until-Date.now()));
-  const [res, files] = await Promise.all([download('/clips.json'), availableFiles().catch(()=>null)]);
-  if (res.status===401) return signOut();
-  if (res.status===409) {
-    session.removeItem('hope-session');
-    return promptLogin('This Dropbox account has no Hope collection. Sign in with the account that holds the interviews.');
+  if (auth?.token && auth.until>Date.now()) {
+    token = auth.token;
+    setTimeout(expireSession, Math.min(2147483647,auth.until-Date.now()));
   }
-  if (!res.ok) throw new Error('Collection unavailable');
-  display = await res.json();
-  if (!display?.script?.sequence?.length) throw new Error('Invalid collection');
-  if (files) {
-    for (const [clip,p] of Object.entries(display.previews)) p.video = files.has(clip+'.mp4');
+  await openLibrary();
+  if (library?.account && auth?.account && library.account!==auth.account) {
+    if (channel) channel.postMessage('signout');
+    await clearLibrary();
   }
-  build(files);
+  if (token && navigator.onLine) {
+    try { await syncLibrary(); } catch {
+      if (!library) {
+        return promptLogin('Could not load your interviews. Check your connection and sign in again.');
+      }
+    }
+  }
+  if (!library) return promptLogin('Private access for the production team.');
+  display = library.display;
+  byId('localOnly').hidden = !!token;
+  build(new Set(library.files));
+  if (downloading && saved.size<display.script.sequence.length) prioritize();
+}
+
+let syncing = false;
+async function syncLibrary() {
+  if (!token || syncing) return;
+  syncing = true;
+  try {
+    const [res, files] = await Promise.all([download('/clips.json'),availableFiles()]);
+    if (res.status===401) expireSession();
+    if (res.status===409) expireSession();
+    if (!res.ok || !files || signedOut) throw new Error('Collection unavailable');
+    const data = await res.json();
+    if (!data?.script?.sequence?.length) throw new Error('Invalid collection');
+    const {account} = JSON.parse(session.getItem('hope-session') || '{}');
+    // Older sessions do not include an account ID. Fall back to the collection ID.
+    if (library && !(library.account && account) &&
+        library.collection && files.collection && library.collection!==files.collection) {
+      if (channel) channel.postMessage('signout');
+      await clearLibrary();
+    }
+    for (const [clip,p] of Object.entries(data.previews)) p.video = files.has(clip+'.mp4');
+    const ids = [...files].filter(name=>/^script_\d+\.json$/.test(name)).map(name=>name.slice(0,-5));
+    for (const id of ids) {
+      try {
+        const r = await download('/'+id+'.json');
+        if (r.status===401) expireSession();
+        if (!r.ok || signedOut) continue;
+        const version = await r.json();
+        if (!version.sequence?.length) continue;
+        scripts.set(id,version);
+        if (!await write('scripts',id,version)) audioError = true;
+      } catch { /* Keep the last downloaded version on a poor connection. */ }
+    }
+    library = {display:data,files:[...files],account,collection:files.collection};
+    if (!await write('metadata','library',library)) audioError=true;
+  } finally { syncing=false; }
 }
 // Only finished uploads appear in the private app folder. Retain the existing
 // audio previews until each interview has its own MP4.
@@ -77,6 +263,7 @@ async function availableFiles() {
     if (!r.ok) return null;
     const page = await r.json();
     for (const file of page.entries) {
+      if (file.name==='clips.json') files.collection=file.id;
       if (file['.tag']==='file' && file.size>0) files.add(file.name);
     }
     cursor = page.has_more && page.cursor;
@@ -98,32 +285,30 @@ const picture = clip => 'data:image/jpeg;base64,'+preview(clip).jpg;
 
 // Each private script_NN.json contains a title and an ordered sequence of
 // {clip, startWord, endWord} ranges. A clip may appear as often as needed.
-async function showVersion(id) {
+function showVersion(id) {
   const status = byId('scriptStatus'), output = byId('documentary');
   output.replaceChildren();
-  status.textContent = 'Opening script…';
   try {
-    const res = await download('/'+id+'.json');
-    if (res.status===401) return signOut();
-    if (!res.ok) throw new Error();
-    const version = await res.json();
-    if (byId('versions').value!==id) return;
-    output.append(renderDocumentary(version,display.transcripts));
+    const version = scripts.get(id);
+    if (!version) throw new Error('Version unavailable');
+    const {result,passages,total} = renderDocumentary(version,display.transcripts);
+    output.append(result);
+    storedVersion = !!db && !audioError;
+    player = scriptPlayer(passages,total);
+    updateSaved();
     status.textContent = '';
   } catch {
-    if (byId('versions').value===id) status.textContent = 'Could not open this script version. Try reloading the page.';
+    status.textContent = 'Could not open this script. Reconnect and reload to try again.';
   }
 }
-
 function build(files) {
   const {script,transcripts} = display;
   const versions = byId('versions');
-  const ids = [...(files || [])].filter(name=>/^script_\d+\.json$/.test(name))
+  const ids = [...files].filter(name=>/^script_\d+\.json$/.test(name))
     .map(name=>name.slice(0,-5)).sort((a,b)=>b.localeCompare(a,'en',{numeric:true}));
   for (const id of ids) versions.add(new Option('Version '+Number(id.slice(7)),id));
   versions.hidden = !ids.length;
-  byId('emptyScripts').hidden = !files || !!ids.length;
-  if (!files) byId('scriptStatus').textContent = 'Could not load script versions. Reload the page to try again.';
+  byId('emptyScripts').hidden = !!ids.length;
   versions.onchange = () => {
     history.pushState(null,'','/scripts#'+versions.value);
     route();
@@ -200,7 +385,26 @@ function build(files) {
   window.onpopstate=route;
   byId('gate').hidden=true;
   byId('workspace').hidden=false;
-  byId('logout').onclick=signOut;
+  byId('logout').onclick=()=>signOut();
+  window.addEventListener('online',async ()=>{
+    if (!token) return;
+    if (downloading) prioritize();
+    try {
+      await syncLibrary();
+      for (const file of library.files) {
+        if (!/^script_\d+\.json$/.test(file)) continue;
+        const id = file.slice(0,-5);
+        if (!ids.includes(id) && scripts.has(id)) {
+          ids.unshift(id);
+          versions.add(new Option('Version '+Number(id.slice(7)),id),0);
+        }
+      }
+      if (ids.length && !player && !byId('scripts').hidden) route();
+      versions.hidden = !ids.length;
+      byId('emptyScripts').hidden = !!ids.length;
+      updateSaved();
+    } catch { /* Keep listening to the saved edit. */ }
+  });
   route();
 }
 function subtitles(clip) {
@@ -218,7 +422,184 @@ function subtitles(clip) {
   }
   return result;
 }
+// Keep just the playing passage and its successor in media elements. Native
+// seeking avoids expanding a full interview into a large PCM buffer on phones.
+function scriptPlayer(parts,total) {
+  const controls = byId('controls'), toggle = byId('toggle'), timeline = byId('timeline');
+  const now = byId('nowPlaying'), output = byId('documentary');
+  let current, next, selected, position = 0, playing = false, timer, scrubbing = false;
+  controls.hidden=false;
+  timeline.max=total;
+  byId('length').textContent=duration(Math.round(total));
+
+  function displayTime(time) {
+    position = Math.min(total,Math.max(0,time));
+    if (!scrubbing) {
+      timeline.value=position;
+      byId('elapsed').textContent=duration(position===total?Math.round(total):position);
+    }
+  }
+  function setPlaying(value) {
+    playing = value;
+    toggle.querySelector('use').setAttribute('href',value?'#pause':'#play');
+    toggle.setAttribute('aria-label',value?'Pause script':'Play script');
+  }
+  function select(part,follow) {
+    if (selected!==part) {
+      selected?.section.classList.remove('current');
+      selected=part;
+      part?.section.classList.add('current');
+    }
+    if (part && follow) part.section.scrollIntoView({block:'nearest',behavior:'smooth'});
+  }
+  function release(slot) {
+    if (!slot) return;
+    slot.closed = true;
+    const el = slot.el;
+    el.onloadedmetadata=el.oncanplay=el.onplaying=el.onpause=el.ontimeupdate=el.onended=el.onerror=null;
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+    if (slot.url) URL.revokeObjectURL(slot.url);
+  }
+  function reset() {
+    clearTimeout(timer);
+    release(current);
+    release(next);
+    current = next = null;
+  }
+  function failed(slot) {
+    if (slot.closed) return;
+    slot.failed=true;
+    if (slot!==current) return;
+    setPlaying(false);
+    now.textContent=(!token||!navigator.onLine) ? 'Reconnect to load '+number(slot.part.clip) : 'Audio unavailable · Tap play to retry';
+    reset();
+    updateSaved();
+  }
+  function prepare(index,time) {
+    if (index>=parts.length) return null;
+    const el=new Audio(), part=parts[index], slot={index,el,part};
+    el.preload='auto';
+    el.onloadedmetadata=()=>{
+      if (time>=el.duration) return failed(slot);
+      el.currentTime=time;
+    };
+    el.oncanplay=()=>{
+      if (el.seeking || el.currentTime<time-0.1 || slot.ready) return;
+      slot.ready=true;
+      if (slot===current && playing) playReady(slot);
+    };
+    el.onplaying=()=>{
+      if (slot!==current || !playing) return;
+      now.textContent=clipName(part.clip);
+      tick(slot);
+    };
+    el.ontimeupdate=()=>tick(slot);
+    el.onended=()=>advance(slot);
+    el.onpause=()=>{
+      if (slot!==current || !playing || el.ended) return;
+      if (el.currentTime>=part.end-.06) advance(slot);
+      else pause();
+    };
+    el.onerror=()=>failed(slot);
+    getAudio(part.clip).then(blob=>{
+      if (slot.closed) return;
+      slot.url=URL.createObjectURL(blob);
+      el.src=slot.url+'#t='+time+','+part.end;
+      el.load();
+    }).catch(()=>failed(slot));
+    return slot;
+  }
+  function playReady(slot) {
+    if (slot.failed) return failed(slot);
+    if (!slot.ready) {now.textContent='Loading '+number(slot.part.clip)+'…';return;}
+    slot.el.play().catch(err=>{
+      if (slot!==current || !playing || err.name==='AbortError') return;
+      setPlaying(false);
+      now.textContent='Tap play to continue';
+    });
+  }
+  function tick(slot) {
+    if (slot!==current || !playing || !slot.ready || slot.el.seeking) return;
+    const {el,part}=slot;
+    const remaining=part.end-el.currentTime;
+    displayTime(part.offset+Math.max(0,el.currentTime-part.start));
+    if (remaining<=.015) return advance(slot);
+    clearTimeout(timer);
+    if (!el.paused) timer=setTimeout(()=>tick(slot),Math.max(10,remaining*1000-8));
+  }
+  function advance(slot) {
+    if (slot!==current || !playing) return;
+    clearTimeout(timer);
+    release(slot);
+    current=next;
+    next=null;
+    if (!current) {
+      setPlaying(false);
+      displayTime(total);
+      select(null);
+      now.textContent='End of script';
+      return;
+    }
+    displayTime(current.part.offset);
+    select(current.part,true);
+    next=prepare(current.index+1,parts[current.index+1]?.start);
+    playReady(current);
+  }
+  function pause() {
+    setPlaying(false);
+    clearTimeout(timer);
+    current?.el.pause();
+    now.textContent='Paused';
+  }
+  function jump(time,play) {
+    reset();
+    setPlaying(play);
+    displayTime(time>=total && play ? 0 : time);
+    const index=parts.findLastIndex(part=>part.offset<=position+.0001);
+    const part=parts[index];
+    select(part,true);
+    now.textContent=clipName(part.clip);
+    if (!play) return;
+    current=prepare(index,part.start+position-part.offset);
+    next=prepare(index+1,parts[index+1]?.start);
+    prioritize(parts,index);
+    playReady(current);
+  }
+  toggle.onclick=()=>{
+    if (playing) return pause();
+    if (!current) return jump(position,true);
+    setPlaying(true);
+    playReady(current);
+  };
+  timeline.oninput=()=>{
+    scrubbing=true;
+    byId('elapsed').textContent=duration(+timeline.value);
+  };
+  timeline.onchange=()=>{
+    scrubbing=false;
+    jump(+timeline.value,playing && +timeline.value<total);
+  };
+  output.onclick=e=>{
+    if (e.target.closest('a') || !getSelection().isCollapsed) return;
+    const section=e.target.closest('[data-passage]');
+    if (section) jump(parts[+section.dataset.passage].offset,true);
+  };
+  displayTime(0);
+  setPlaying(false);
+  now.textContent='Play script';
+  return {dispose(){
+    reset();
+    controls.hidden=true;
+    toggle.onclick=timeline.oninput=timeline.onchange=output.onclick=null;
+  }};
+}
+
+let player;
 function clearPlayer() {
+  player?.dispose();
+  player = null;
   currentPreview = null;
   if (active) {
     active.pause();
@@ -233,7 +614,8 @@ function clearPlayer() {
   byId('still').removeAttribute('src');
 }
 async function loadMedia(clip) {
-  const p=preview(clip);
+  const p={...preview(clip)};
+  if ((!token || !navigator.onLine) && saved.has(clip)) p.video=false;
   const turn = currentPreview = {};
   const el = active = p.video ? media : sound;
   const caption=byId('caption'), still=byId('still'), message=byId('message');
@@ -257,23 +639,20 @@ async function loadMedia(clip) {
   message.textContent=p.video?'Loading video…':'Loading audio…';
   try {
     if (!/^interview_\d+$/.test(clip)) throw new Error();
-    const path='/'+clip+(p.video?'.mp4':'.m4a');
+    const path='/'+clip+'.mp4';
     if (p.video) {
       const response=await fetch('https://api.dropboxapi.com/2/files/get_temporary_link',{method:'POST',
         headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({path})});
-      if (response.status===401) return signOut();
+      if (response.status===401) expireSession();
       if (!response.ok) throw new Error();
       const {link}=await response.json();
       if (turn!==currentPreview) return;
       if (!/^https:\/\/[a-z0-9.-]+\.dropboxusercontent\.com\//i.test(link)) throw new Error();
       el.src=link;
     } else {
-      const r=await download(path);
-      if (r.status===401) return signOut();
-      if (!r.ok) throw new Error();
-      const blob = await r.blob();
+      const blob=await getAudio(clip);
       if (turn!==currentPreview) return;
-      el.src=objectUrl=URL.createObjectURL(new Blob([blob],{type:'audio/mp4'}));
+      el.src=objectUrl=URL.createObjectURL(blob);
     }
     message.textContent='';
     el.onerror=()=>{message.textContent='Playback unavailable. Reload the page to try again.';};

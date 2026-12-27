@@ -52,6 +52,8 @@ function renderPassage({clip,startWord:first,endWord}, transcripts, interactive)
 function renderDocumentary(version,transcripts) {
   if (!Array.isArray(version.sequence) || !version.sequence.length) throw new Error('Missing sequence');
   const result = document.createDocumentFragment();
+  const passages = [];
+  let total = 0;
   if (version.title) {
     const heading = document.createElement('h2');
     heading.textContent = version.title;
@@ -68,10 +70,22 @@ function renderDocumentary(version,transcripts) {
     const timing = document.createElement('span');
     timing.textContent = clock(words[startWord].start)+' – '+clock(words[endWord-1].end);
     source.append(timing);
-    section.append(source,fragment);
+    const start = words[startWord].start, end = words[endWord-1].end;
+    if (!(end > start)) throw new Error('No playable audio in '+clip);
+    const button = document.createElement('button');
+    button.className = 'cue';
+    button.setAttribute('aria-label','Play from '+number(clip)+' at '+clock(start));
+    button.innerHTML = '<svg aria-hidden="true"><use href="#play"/></svg>';
+    const heading = document.createElement('div');
+    heading.className = 'passageHead';
+    heading.append(button,source);
+    section.append(heading,fragment);
+    section.dataset.passage = passages.length;
+    passages.push({clip, start, end, offset:total, section});
+    total += end - start;
     result.append(section);
   }
-  return result;
+  return {result,passages,total:Math.round(total*1000)/1000};
 }
 
 function renderTranscript(part,transcripts,source,wordIndex) {
