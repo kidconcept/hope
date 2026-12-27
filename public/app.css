@@ -8,8 +8,11 @@ a:focus-visible,input:focus-visible{outline:2px solid #e57856;outline-offset:3px
 .entry .coral{width:68px;height:68px}
 .entry h1{font-size:clamp(38px,10vw,70px);letter-spacing:-.045em;padding:0;border:0;margin:16px 0 10px}
 .entrysub{font-size:clamp(16px,4vw,20px);color:#c1dad4}
-#connect{background:#fcfaf5;color:#103e40;font-size:16px;font-weight:650;padding:15px 25px;border-radius:10px;gap:12px;margin:38px auto 0}
-#connect svg{color:#175dea;width:23px;height:23px}
+#libraryLogin,#retryLibrary{display:inline-block;background:#fcfaf5;color:#103e40;font-size:16px;font-weight:650;padding:15px 25px;border-radius:10px;gap:12px;margin:38px auto 0}
+#libraryLogin+#retryLibrary{margin-left:8px}
+.dropbox{color:var(--teal);font-weight:650;font-size:14px;text-decoration:underline}
+#connect{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:max-content;max-width:94%;padding:10px 16px;border-radius:12px;background:var(--paper);text-decoration:none}
+#scriptLogin{margin:auto}
 #notice{font-size:14px;line-height:1.5;margin:18px auto 0;color:#c1dad4;max-width:320px}
 #views{display:flex;height:100%;gap:24px;align-items:stretch;margin-left:auto;margin-right:12px}
 #views a{border-bottom:3px solid transparent;display:grid;place-items:center;font-weight:560;font-size:15px;color:#d2e7df;padding:3px 3px 0}
@@ -86,7 +89,7 @@ video{display:block;width:100%;height:100%;object-fit:contain}
 #caption:not(:empty){position:absolute;left:5%;right:5%;bottom:32%;text-align:center;text-wrap:balance;line-height:1.35;background:#001613c9;padding:5px 8px;color:white;font-size:clamp(14px,2.3vw,22px);border-radius:4px;pointer-events:none}
 @media(max-width:480px){#caption:not(:empty){bottom:58px}}
 #localOnly{margin-top:var(--bar);background:#e1ece6;text-align:center;font-size:14px}
-#localOnly button{display:inline-flex;color:var(--teal);font-weight:650;margin-left:8px;text-decoration:underline}
+#localOnly a,#localOnly button{display:inline-flex;color:var(--teal);font-weight:650;margin-left:8px;text-decoration:underline}
 #localOnly:not([hidden])~:is(#gallery,#scripts,#interview){margin-top:0}
 #controls{position:sticky;top:var(--bar);z-index:1;background:var(--paper);padding:10px 0 12px;border-bottom:1px solid var(--border);margin:-16px 0 22px}
 .transport,.playerInfo,.passageHead{display:flex;align-items:center;gap:10px}

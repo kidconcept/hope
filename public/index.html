@@ -27,7 +27,8 @@
     <svg class="coral" aria-hidden="true"><use href="#logo"/></svg>
     <h1 id="title">Hope for Corals</h1>
     <div class="entrysub">Interviews &amp; Scripts</div>
-    <button id="connect" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2 0 6l6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4ZM6 10l-6 4 6 4 6-4-6-4Zm12 0-6 4 6 4 6-4-6-4Zm-6 5-6 4 6 4 6-4-6-4Z" fill="currentColor" stroke="none"/></svg>Sign in with Dropbox</button>
+    <a id="libraryLogin" target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a>
+    <button id="retryLibrary" hidden>Retry</button>
     <div role="status" id="notice">Opening the private collection…</div>
     <noscript>Enable JavaScript to open the private collection.</noscript>
   </div>
@@ -36,9 +37,9 @@
 <header>
   <a href="/interviews" class="brand" aria-label="Hope for Corals interviews"><svg aria-hidden="true" class="coral"><use href="#logo"/></svg><span id="film">Hope for Corals</span></a>
   <nav aria-label="Views" id="views"><a href="/interviews" id="galleryLink">Interviews</a><a href="/scripts" id="scriptLink">Scripts</a></nav>
-  <button id="logout" title="Sign out and remove offline files" aria-label="Sign out and remove offline files"><svg><use href="#out"/></svg></button>
+  <button id="logout" title="Disconnect Dropbox and remove offline files" aria-label="Disconnect Dropbox and remove offline files"><svg><use href="#out"/></svg></button>
 </header>
-<div id="localOnly" hidden>Saved on this device <button id="reconnect">Sign in to sync</button></div>
+<div id="localOnly" hidden><span></span> <a target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a> <button id="retrySync">Retry</button></div>
 <div id="favoriteNotice" role="status" hidden>
   <span></span>
   <a id="favoriteLogin" target="_blank" rel="noopener noreferrer" hidden>Sign in to Ruth</a>
@@ -86,6 +87,7 @@
       <input type="range" id="timeline" min="0" step="0.01" value="0" aria-label="Script position">
       <span id="length"></span>
     </div>
+    <button id="scriptLogin" class="dropbox" hidden>Connect Dropbox for audio</button>
     <div class="playerInfo"><span id="nowPlaying"></span><span id="saved"></span></div>
   </div>
   <div id="documentary"></div>
@@ -109,7 +111,9 @@
     <audio controls id="sound" preload="metadata" hidden></audio>
     <div id="caption" hidden></div>
     <div id="message" role="status"></div>
+    <button id="connect" class="dropbox" hidden>Connect Dropbox to play</button>
   </div>
+  <button id="videoLogin" class="dropbox" hidden>Connect Dropbox for video</button>
   <div id="meta"></div>
   <article>
     <div class="transcriptHead">
